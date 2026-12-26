@@ -895,7 +895,7 @@ impl App {
 
 /// Title, right-hand amount, completed fraction and detail line of a job.
 fn describe(progress: &Progress, task: Task) -> (String, String, Option<f32>, String) {
-    let fraction = |done: u64, total: u64| (total > 0).then(|| done as f32 / total as f32);
+    let fraction = |done: u64, total: u64| (total > 0).then_some(done as f32 / total as f32);
     match progress {
         Progress::Starting => {
             let title = match task {

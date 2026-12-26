@@ -15,8 +15,22 @@ interface follows `stepoff.figcraft`.
   share its lock and file cache and cannot sync the same folder at once.
 - `STEPOFF_SHOTS=<folder> cargo test` also writes screenshots of the UI.
 
+## Linux
+
+Launching and voice setup come from
+[Armasync-Linux](https://github.com/Pekururu/Armasync-Linux). Arma and TeamSpeak
+start through `protontricks-launch` in Arma's own Proton prefix. **External
+Apps** holds the TeamSpeak and radio setup, system checks, logs and repairs.
+
+You need Steam with Arma 3 (run once), `protontricks` (not the Flatpak),
+PipeWire with WirePlumber, and `tar` with `zstd` for restore points, which are
+saved in `compatdata/.stepoff-backups`.
+
+The Linux workflow tests this with stand-ins for Steam and Proton, and uploads
+screenshots of every screen.
+
 ## Not built yet
 
-Server ping and player counts, external apps, modset HTML import and export,
-launcher profiles, choosing the Arma executable by hand, BattlEye launch, and
-screens for the Linux voice and diagnostics modules.
+Server ping and player counts, starting your own external apps, modset HTML
+import and export, launcher profiles, choosing the Arma executable by hand,
+BattlEye launch, and Linux packages.
