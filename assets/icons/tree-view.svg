@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16" viewBox="0 0 16 16">
+  <title>tree-view</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M2.6 2.5 L5.4 2.5 C5.731 2.5 6 2.769 6 3.1 L6 4.9 C6 5.231 5.731 5.5 5.4 5.5 L2.6 5.5 C2.269 5.5 2 5.231 2 4.9 L2 3.1 C2 2.769 2.269 2.5 2.6 2.5 Z" fill="none" stroke="#f2f2f2" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M9.1 7 L13.4 7 C13.731 7 14 7.269 14 7.6 L14 9.2 C14 9.531 13.731 9.8 13.4 9.8 L9.1 9.8 C8.769 9.8 8.5 9.531 8.5 9.2 L8.5 7.6 C8.5 7.269 8.769 7 9.1 7 Z" fill="none" stroke="#f2f2f2" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M9.1 11.4 L13.4 11.4 C13.731 11.4 14 11.669 14 12 L14 13.6 C14 13.931 13.731 14.2 13.4 14.2 L9.1 14.2 C8.769 14.2 8.5 13.931 8.5 13.6 L8.5 12 C8.5 11.669 8.769 11.4 9.1 11.4 Z" fill="none" stroke="#f2f2f2" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <polyline points="4,5.5 4,12.8 8.5,12.8" fill="none" stroke="#f2f2f2" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="4" y1="8.4" x2="8.5" y2="8.4" fill="none" stroke="#f2f2f2" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

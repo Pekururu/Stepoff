@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.gz binary
+*.figcraft binary
+*.vectorcraft -text
+*.sh text eol=lf

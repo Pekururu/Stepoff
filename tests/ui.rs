@@ -1,0 +1,149 @@
+//! Drives the real app headlessly against throwaway settings in Armasync's
+//! format.
+
+mod common;
+
+use std::{fs, path::Path};
+
+use common::{click, settle, shot};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, vec2};
+use egui_kittest::kittest::Queryable;
+use stepoff::{addon_groups, launch_selection};
+
+fn mod_folder(root: &Path, name: &str, version: &str, size: usize) -> String {
+    let folder = root.join(name);
+    fs::create_dir_all(folder.join("addons")).unwrap();
+    fs::write(folder.join("addons/main.pbo"), vec![0; size]).unwrap();
+    fs::write(
+        folder.join("mod.cpp"),
+        format!("name = \"{name}\";\nversion = \"{version}\";\n"),
+    )
+    .unwrap();
+    let path = fs::canonicalize(folder).unwrap();
+    format!("path:{}", path.display())
+}
+
+#[test]
+fn imports_armasync_settings_and_edits_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = common::isolate(temp.path());
+    let old = config.join("armasync-egui");
+    let mods = temp.path().join("LT_Mods");
+    fs::create_dir_all(&old).unwrap();
+    let ids = [
+        ("@CBA_A3", "3.18.1", 1_840_000),
+        ("@ace", "3.18.2", 12_000_000),
+        ("@ACRE2", "2.13.1", 4_120_000),
+        ("@CUP_Units", "1.18.1", 9_000_000),
+    ]
+    .map(|(name, version, size)| mod_folder(&mods, name, version, size));
+    fs::write(
+        old.join("config.toml"),
+        format!(
+            "[[sources]]\nid = \"custom-1\"\nname = \"LT_Mods\"\npath = {:?}\nkind = \"custom\"\nenabled = true\n",
+            fs::canonicalize(&mods).unwrap().display().to_string()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        old.join("addon-groups.toml"),
+        format!(
+            "[[groups]]\nid = \"g1\"\nname = \"LT_Gameplay\"\naddonIds = [{:?}, {:?}, \"path:gone/@Removed\"]\n\n[[groups]]\nid = \"g2\"\nname = \"Test\"\naddonIds = [{:?}]\n",
+            ids[0], ids[1], ids[2]
+        ),
+    )
+    .unwrap();
+    fs::write(
+        old.join("launch-selection.toml"),
+        "activeAddonGroupId = \"g1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        old.join("launcher.toml"),
+        "noSplash = true\n\n[[servers]]\nid = \"s1\"\nname = \"Main\"\naddress = \"192.0.2.1\"\nport = 2302\npassword = \"secret\"\n",
+    )
+    .unwrap();
+
+    let mut harness = common::start();
+    shot(&mut harness, "addons");
+
+    // The old single active group became the first of several.
+    let modline = || {
+        launch_selection::load()
+            .unwrap()
+            .modline(&addon_groups::list().unwrap())
+    };
+    assert_eq!(modline(), [&ids[0], &ids[1], "path:gone/@Removed"]);
+    click(&mut harness, "Activate Test");
+    click(&mut harness, "@Removed in LT_Gameplay");
+    assert_eq!(modline(), [&*ids[0], &*ids[1], &*ids[2]]);
+    shot(&mut harness, "addons-two-groups");
+
+    // Drag an addon that is in no group onto Test.
+    let from = harness.get_by_label("@CUP_Units").rect().center();
+    let to = harness.get_by_label("Test").rect().center();
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for event in [
+        Event::PointerMoved(from),
+        button(from, true),
+        Event::PointerMoved(from + vec2(30.0, 10.0)),
+        Event::PointerMoved(to),
+        button(to, false),
+    ] {
+        harness.input_mut().events.push(event);
+        harness.step();
+    }
+    settle(&mut harness);
+    assert_eq!(modline(), [&*ids[0], &*ids[1], &*ids[2], &*ids[3]]);
+
+    click(&mut harness, "List");
+    shot(&mut harness, "addons-list");
+    click(&mut harness, "DLC");
+    shot(&mut harness, "addons-dlc");
+
+    click(&mut harness, "Addon Options");
+    click(&mut harness, "Priority 3 @ACRE2");
+    click(&mut harness, "Load first");
+    assert_eq!(modline(), [&*ids[2], &*ids[0], &*ids[1], &*ids[3]]);
+    shot(&mut harness, "addon-options");
+
+    click(&mut harness, "Launcher Options");
+    click(&mut harness, "Use Huge Pages");
+    let saved = fs::read_to_string(config.join("stepoff/launcher.toml")).unwrap();
+    assert!(saved.contains("hugePages = true") && saved.contains("192.0.2.1"));
+    shot(&mut harness, "launcher-options");
+
+    click(&mut harness, "Online");
+    click(&mut harness, "Server Main");
+    shot(&mut harness, "online");
+    click(&mut harness, "Add Server");
+    shot(&mut harness, "server-dialog");
+    click(&mut harness, "Cancel");
+
+    click(&mut harness, "External Apps");
+    shot(&mut harness, "external-apps");
+    click(&mut harness, "Repositories");
+    shot(&mut harness, "repositories");
+
+    click(&mut harness, "Open search");
+    shot(&mut harness, "search");
+    harness.input_mut().events.push(Event::Text("main".into()));
+    settle(&mut harness);
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    assert_eq!(
+        launch_selection::load().unwrap().selected_server_id,
+        Some("s1".into())
+    );
+
+    // The import copied; Armasync's own files are untouched.
+    assert_eq!(
+        fs::read_to_string(old.join("launch-selection.toml")).unwrap(),
+        "activeAddonGroupId = \"g1\"\n"
+    );
+}

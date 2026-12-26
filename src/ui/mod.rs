@@ -1,0 +1,1052 @@
+mod addons;
+mod dialogs;
+mod kit;
+mod launcher;
+mod online;
+mod options;
+mod repositories;
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{self, Align, Key, Modifiers, Rect, Sense, Ui, ViewportCommand, pos2};
+
+use crate::{
+    addon_groups::{self, AddonGroup},
+    dlc::{self, DlcDetection},
+    game_launch,
+    launch_selection::{self, LaunchSelection},
+    launcher_options::{self, SavedServer},
+    model::{LaunchAddonInput, LaunchAddonKind, LauncherEnvironment, LauncherOptionsView},
+    sources::{self, AddonSource, DiscoveredAddon},
+};
+use kit::{Font, rect};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Addons,
+    AddonOptions,
+    LauncherOptions,
+    Online,
+    ExternalApps,
+    Repositories,
+}
+
+impl Screen {
+    /// Label, tab width in the design, search icon and description.
+    const ALL: [(Self, &'static str, f32, &'static str, &'static str); 6] = [
+        (
+            Self::Addons,
+            "Addons",
+            70.0,
+            "tree-view",
+            "Manage available addons, DLCs, and active mod groups",
+        ),
+        (
+            Self::AddonOptions,
+            "Addon Options",
+            108.0,
+            "settings",
+            "Configure search directories and -mod= load order priority",
+        ),
+        (
+            Self::LauncherOptions,
+            "Launcher Options",
+            124.0,
+            "terminal",
+            "Startup flags and command preview",
+        ),
+        (
+            Self::Online,
+            "Online",
+            66.0,
+            "server",
+            "Favorite servers and direct join",
+        ),
+        (
+            Self::ExternalApps,
+            "External Apps",
+            106.0,
+            "external-link",
+            "Apps started together with Arma 3",
+        ),
+        (
+            Self::Repositories,
+            "Repositories",
+            98.0,
+            "repo-cloud",
+            "Sync mods and check for updates",
+        ),
+    ];
+}
+
+/// Size and version of an addon or DLC folder, measured in the background.
+#[derive(Clone, Default)]
+struct Measure {
+    size: u64,
+    version: Option<String>,
+}
+
+struct Scan {
+    catalog: Vec<DiscoveredAddon>,
+    sources: Vec<AddonSource>,
+    dlc: DlcDetection,
+    blocker: Option<String>,
+}
+
+enum FolderTarget {
+    Source,
+    Repository,
+}
+
+enum Event {
+    Scanned(u64, Box<Result<Scan, String>>),
+    Environment(Box<LauncherEnvironment>, Vec<String>),
+    Measured(u64, String, Measure),
+    MeasureDone(u64),
+    Launched(Result<(), String>),
+    Folder(FolderTarget, Option<PathBuf>),
+    Repository(repositories::Event),
+}
+
+#[derive(Clone)]
+struct Worker {
+    sender: Sender<Event>,
+    context: egui::Context,
+}
+
+impl Worker {
+    fn send(&self, event: Event) {
+        let _ = self.sender.send(event);
+        self.context.request_repaint();
+    }
+}
+
+struct Notice {
+    message: String,
+    error: bool,
+    since: Instant,
+}
+
+pub struct App {
+    worker: Worker,
+    receiver: Receiver<Event>,
+    screen: Screen,
+    notice: Option<Notice>,
+    /// Set when saved settings could not be read. Writing then would replace
+    /// the user's file with defaults, so saving stays off.
+    config_error: Option<String>,
+
+    groups: Vec<AddonGroup>,
+    selection: LaunchSelection,
+    /// Effective load order, rebuilt whenever groups or selection change.
+    modline: Vec<String>,
+    options: LauncherOptionsView,
+    extra_arguments: String,
+    allocators: Vec<String>,
+
+    generation: u64,
+    scanning: bool,
+    measuring: bool,
+    blocker: Option<String>,
+    catalog: Vec<DiscoveredAddon>,
+    by_id: HashMap<String, usize>,
+    sources: Vec<AddonSource>,
+    dlc: DlcDetection,
+    measures: HashMap<String, Measure>,
+
+    addons: addons::State,
+    addon_options: options::State,
+    online: online::State,
+    repositories: repositories::State,
+    dialog: Option<dialogs::Dialog>,
+    palette: Option<dialogs::Palette>,
+    launch: Option<dialogs::Launch>,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context) -> Self {
+        kit::install(ctx);
+        let mut errors = Vec::new();
+        let imported = crate::persistence::import_armasync().unwrap_or_else(|error| {
+            errors.push(error);
+            None
+        });
+        let groups = load(addon_groups::list(), &mut errors);
+        let selection = load(launch_selection::load(), &mut errors);
+        let settings = load(launcher_options::load(), &mut errors);
+        let saved_repositories = load(crate::repository_store::list(), &mut errors);
+        let (sender, receiver) = mpsc::channel();
+        let config_error = (!errors.is_empty()).then(|| errors.join(" · "));
+        let check_on_start = settings.check_repositories_on_start;
+        let mut app = Self {
+            worker: Worker {
+                sender,
+                context: ctx.clone(),
+            },
+            receiver,
+            screen: Screen::Addons,
+            notice: None,
+            modline: selection.modline(&groups),
+            groups,
+            selection,
+            extra_arguments: launcher::join_arguments(&settings.extra_arguments),
+            options: LauncherOptionsView {
+                settings,
+                environment: LauncherEnvironment {
+                    game_directory: None,
+                    executable: None,
+                    prefix_directory: None,
+                    selected_proton: None,
+                    profiles: Vec::new(),
+                },
+                arguments: Vec::new(),
+                command_preview: String::new(),
+            },
+            allocators: Vec::new(),
+            generation: 0,
+            scanning: false,
+            measuring: false,
+            blocker: None,
+            catalog: Vec::new(),
+            by_id: HashMap::new(),
+            sources: Vec::new(),
+            dlc: DlcDetection {
+                game_directory: None,
+                manifest_path: None,
+                dlcs: Vec::new(),
+            },
+            measures: HashMap::new(),
+            addons: Default::default(),
+            addon_options: Default::default(),
+            online: Default::default(),
+            repositories: repositories::State::new(saved_repositories),
+            dialog: None,
+            palette: None,
+            launch: None,
+            config_error,
+        };
+        for group in &app.groups {
+            if app.selection.active_group_ids.contains(&group.id) {
+                app.addons.open_groups.insert(group.id.clone());
+            }
+        }
+        if let Some(error) = app.config_error.clone() {
+            app.report(Err(format!("Settings not loaded, saving is off: {error}")));
+        } else if let Some(folder) = imported {
+            app.report(Ok(format!("Imported settings from {}", folder.display())));
+        }
+        app.scan();
+        if check_on_start {
+            app.check_all();
+        }
+        app
+    }
+
+    fn report(&mut self, result: Result<String, String>) {
+        let error = result.is_err();
+        self.notice = Some(Notice {
+            message: result.unwrap_or_else(|error| error),
+            error,
+            since: Instant::now(),
+        });
+    }
+
+    fn may_save(&mut self) -> bool {
+        if let Some(error) = self.config_error.clone() {
+            self.report(Err(format!("Not saved, fix this first: {error}")));
+            return false;
+        }
+        true
+    }
+
+    fn save_groups(&mut self, groups: Vec<AddonGroup>) {
+        if !self.may_save() {
+            return;
+        }
+        match addon_groups::save(groups) {
+            Ok(groups) => {
+                self.groups = groups;
+                self.modline = self.selection.modline(&self.groups);
+            }
+            Err(error) => self.report(Err(error)),
+        }
+    }
+
+    fn save_selection(&mut self, selection: LaunchSelection) {
+        if !self.may_save() {
+            return;
+        }
+        match launch_selection::save(selection) {
+            Ok(selection) => {
+                self.selection = selection;
+                self.modline = self.selection.modline(&self.groups);
+            }
+            Err(error) => self.report(Err(error)),
+        }
+    }
+
+    fn save_settings(&mut self, settings: launcher_options::LauncherSettings) {
+        if !self.may_save() {
+            return;
+        }
+        match launcher_options::store(&settings) {
+            Ok(()) => self.options.settings = settings,
+            Err(error) => self.report(Err(error)),
+        }
+    }
+
+    /// Rescans sources, DLC and the game install, then measures folder sizes.
+    fn scan(&mut self) {
+        self.generation += 1;
+        self.scanning = true;
+        self.measuring = true;
+        let generation = self.generation;
+        let settings = self.options.settings.clone();
+        // Finding player profiles walks the user's documents, which can take
+        // seconds. The addon lists should not wait for that.
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            if let Ok(view) = launcher_options::preview(settings) {
+                let allocators = view
+                    .environment
+                    .game_directory
+                    .as_deref()
+                    .map(launcher_options::allocators)
+                    .unwrap_or_default();
+                worker.send(Event::Environment(Box::new(view.environment), allocators));
+            }
+        });
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                Ok(Scan {
+                    catalog: sources::catalog()?,
+                    sources: sources::list()?,
+                    dlc: dlc::detect(),
+                    blocker: game_launch::ready().err(),
+                })
+            })();
+            let folders = result
+                .as_ref()
+                .map(|scan: &Scan| {
+                    scan.catalog
+                        .iter()
+                        .map(|addon| (addon.id.clone(), addon.path.clone()))
+                        .chain(scan.dlc.dlcs.iter().filter_map(|dlc| {
+                            Some((format!("dlc:{}", dlc.handle), dlc.directory.clone()?))
+                        }))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            worker.send(Event::Scanned(generation, Box::new(result)));
+            for (id, path) in folders {
+                let path = Path::new(&path);
+                let measure = Measure {
+                    size: sources::folder_size(path),
+                    version: sources::addon_version(path),
+                };
+                worker.send(Event::Measured(generation, id, measure));
+            }
+            worker.send(Event::MeasureDone(generation));
+        });
+    }
+
+    fn receive(&mut self) {
+        while let Ok(event) = self.receiver.try_recv() {
+            match event {
+                Event::Scanned(generation, result) if generation == self.generation => {
+                    self.scanning = false;
+                    match *result {
+                        Ok(scan) => {
+                            self.by_id = scan
+                                .catalog
+                                .iter()
+                                .enumerate()
+                                .map(|(index, addon)| (addon.id.clone(), index))
+                                .collect();
+                            if self.catalog.is_empty() {
+                                // First scan: start with the folders open.
+                                self.addons.open_sources =
+                                    scan.sources.iter().map(|item| item.id.clone()).collect();
+                            }
+                            self.catalog = scan.catalog;
+                            self.sources = scan.sources;
+                            self.dlc = scan.dlc;
+                            self.blocker = scan.blocker;
+                        }
+                        Err(error) => self.report(Err(error)),
+                    }
+                }
+                Event::Measured(generation, id, measure) if generation == self.generation => {
+                    self.measures.insert(id, measure);
+                }
+                Event::MeasureDone(generation) if generation == self.generation => {
+                    self.measuring = false;
+                }
+                Event::Scanned(..) | Event::Measured(..) | Event::MeasureDone(_) => {}
+                Event::Environment(environment, allocators) => {
+                    self.options.environment = *environment;
+                    self.allocators = allocators;
+                }
+                Event::Launched(result) => {
+                    let started = result.is_ok();
+                    if let Some(launch) = &mut self.launch {
+                        launch.finish(result);
+                    } else if let Err(error) = result {
+                        self.report(Err(error));
+                    }
+                    if started && self.options.settings.close_on_launch {
+                        self.worker
+                            .context
+                            .send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
+                Event::Folder(target, Some(path)) => {
+                    let path = path.to_string_lossy().into_owned();
+                    match target {
+                        FolderTarget::Source => self.change_sources(sources::add(&path)),
+                        FolderTarget::Repository => {
+                            if let Some(dialogs::Dialog::Repository(form)) = &mut self.dialog {
+                                form.destination = path;
+                            }
+                        }
+                    }
+                }
+                Event::Folder(_, None) => {}
+                Event::Repository(event) => self.repository_event(event),
+            }
+        }
+    }
+
+    fn pick_folder(&self, target: FolderTarget, title: &'static str) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let folder = rfd::FileDialog::new().set_title(title).pick_folder();
+            worker.send(Event::Folder(target, folder));
+        });
+    }
+
+    fn open_folder(&mut self, path: &Path) {
+        if !path.is_dir() {
+            self.report(Err(format!("Folder is unavailable: {}", path.display())));
+            return;
+        }
+        #[cfg(windows)]
+        let program = "explorer.exe";
+        #[cfg(not(windows))]
+        let program = "xdg-open";
+        match std::process::Command::new(program).arg(path).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(error) => self.report(Err(error.to_string())),
+        }
+    }
+
+    fn addon(&self, id: &str) -> Option<&DiscoveredAddon> {
+        self.by_id.get(id).map(|index| &self.catalog[*index])
+    }
+
+    /// Display name for a catalog ID, also when the addon is gone.
+    fn addon_label(&self, id: &str) -> String {
+        if let Some(addon) = self.addon(id) {
+            return addon_name(addon).to_owned();
+        }
+        if let Some(handle) = id.strip_prefix("dlc:") {
+            return self
+                .dlc
+                .dlcs
+                .iter()
+                .find(|dlc| dlc.handle == handle)
+                .map_or_else(|| handle.to_owned(), |dlc| dlc.name.clone());
+        }
+        let path = id.strip_prefix("path:").unwrap_or(id);
+        path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
+    }
+
+    fn is_missing(&self, id: &str) -> bool {
+        !self.scanning
+            && match id.strip_prefix("dlc:") {
+                Some(handle) => !self.dlc.dlcs.iter().any(|dlc| {
+                    dlc.handle == handle && matches!(dlc.status, dlc::DlcStatus::Installed)
+                }),
+                None => !self.by_id.contains_key(id),
+            }
+    }
+
+    fn size_label(&self, id: &str) -> String {
+        match self.measures.get(id) {
+            Some(measure) => kit::bytes(measure.size),
+            None if self.measuring && !self.is_missing(id) => "…".into(),
+            None => "—".into(),
+        }
+    }
+
+    fn total_size<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> u64 {
+        ids.into_iter()
+            .filter_map(|id| self.measures.get(id))
+            .map(|measure| measure.size)
+            .sum()
+    }
+
+    /// Problems that would stop or degrade this load order.
+    fn conflicts(&self) -> Option<String> {
+        let missing = self.modline.iter().filter(|id| self.is_missing(id)).count();
+        if missing > 0 {
+            return Some(format!("{missing} missing"));
+        }
+        let mut names = HashSet::new();
+        let duplicates = self
+            .modline
+            .iter()
+            .filter_map(|id| self.addon(id))
+            .filter(|addon| !names.insert(addon.folder.to_lowercase()))
+            .count();
+        (duplicates > 0).then(|| kit::count(duplicates, "duplicate"))
+    }
+
+    fn server(&self) -> Option<&SavedServer> {
+        let id = self.selection.selected_server_id.as_ref()?;
+        self.options
+            .settings
+            .servers
+            .iter()
+            .find(|server| &server.id == id)
+    }
+
+    fn launch_inputs(&self) -> Vec<LaunchAddonInput> {
+        self.modline
+            .iter()
+            .map(|id| match id.strip_prefix("dlc:") {
+                Some(handle) => LaunchAddonInput {
+                    kind: LaunchAddonKind::Dlc,
+                    value: handle.into(),
+                },
+                None => LaunchAddonInput {
+                    kind: LaunchAddonKind::Mod,
+                    value: id.strip_prefix("path:").unwrap_or(id).into(),
+                },
+            })
+            .collect()
+    }
+
+    fn command_preview(&self) -> String {
+        let mut selection = self.selection.clone();
+        selection.selected_server_id = self.server().map(|server| server.id.clone());
+        game_launch::command_preview(&self.options, &self.launch_inputs(), &selection)
+            .unwrap_or_else(|error| error)
+    }
+
+    fn start_game(&mut self) {
+        if self.launch.as_ref().is_some_and(|launch| launch.running()) {
+            return;
+        }
+        self.launch = Some(dialogs::Launch::new());
+        let addons = self.launch_inputs();
+        let server = self.server().map(|server| server.id.clone());
+        let profile = self.selection.player_profile.clone();
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let result = game_launch::launch(addons, server, profile).map(|_| ());
+            worker.send(Event::Launched(result));
+        });
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let full = ui.max_rect();
+        let bar = rect(0.0, 0.0, full.width(), 56.0);
+        ui.painter().rect_filled(bar, 0.0, kit::SURFACE);
+        let drag = ui.interact(bar, ui.id().with("titlebar"), Sense::click_and_drag());
+        let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+        if drag.double_clicked() {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        } else if drag.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        kit::icon(ui, rect(18.0, 12.0, 32.0, 32.0), "stepoff", kit::TEXT);
+        let mut x = 68.0;
+        for (screen, label, width, ..) in Screen::ALL {
+            if kit::tab(
+                ui,
+                rect(x, 10.0, width, 36.0),
+                label,
+                None,
+                self.screen == screen,
+            ) {
+                self.screen = screen;
+            }
+            x += width;
+        }
+
+        let right = full.width() - 1280.0;
+        let search = Rect::from_min_max(pos2(656.0, 10.0), pos2(960.0 + right, 46.0));
+        kit::fill(ui, search, kit::INPUT);
+        let response = ui
+            .interact(search, ui.id().with("search"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::Text);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open search")
+        });
+        kit::icon(
+            ui,
+            kit::inset(search, 10.0, 14.0, 14.0),
+            "search",
+            kit::MUTED,
+        );
+        kit::text(
+            ui,
+            Rect::from_min_max(
+                pos2(686.0, 10.0),
+                pos2((search.right() - 54.0).max(686.0), 46.0),
+            ),
+            "Search addons, groups, servers...",
+            Font::Regular.id(11.5),
+            kit::MUTED,
+            Align::Min,
+        );
+        kit::text(
+            ui,
+            kit::inset_right(search, 10.0, 38.0, 36.0),
+            "Ctrl+K",
+            Font::Medium.id(10.0),
+            kit::MUTED,
+            Align::Max,
+        );
+        if response.clicked() {
+            self.palette = Some(Default::default());
+        }
+
+        self.profile_menu(ui, rect(974.0 + right, 10.0, 104.0, 36.0));
+        let tools = kit::icon_button("tools-wrench", "Tools")
+            .show(ui, rect(1086.0 + right, 10.0, 34.0, 36.0));
+        egui::Popup::menu(&tools).show(|ui| self.tools_menu(ui));
+        let help = kit::icon_button("help-circle", "Help")
+            .show(ui, rect(1124.0 + right, 10.0, 34.0, 36.0));
+        egui::Popup::menu(&help).show(|ui| {
+            ui.label(format!("Stepoff {}", env!("CARGO_PKG_VERSION")));
+            ui.separator();
+            for (keys, action) in [
+                ("Ctrl+K", "Search and jump"),
+                ("F5", "Rescan addons"),
+                ("Esc", "Close dialog"),
+            ] {
+                ui.label(format!("{keys}   {action}"));
+            }
+        });
+
+        for (offset, name, label, command) in [
+            (
+                1180.0,
+                "win-min",
+                "Minimize",
+                ViewportCommand::Minimized(true),
+            ),
+            (
+                1214.0,
+                "win-max",
+                "Maximize",
+                ViewportCommand::Maximized(!maximized),
+            ),
+            (1246.0, "win-close", "Close window", ViewportCommand::Close),
+        ] {
+            let area = rect(offset + right, 14.0, 28.0, 28.0);
+            let response = ui.interact(area, ui.id().with(label), Sense::click());
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+            if response.hovered() {
+                let color = if label == "Close window" {
+                    kit::DANGER
+                } else {
+                    kit::INPUT
+                };
+                kit::fill(ui, area, color);
+            }
+            kit::icon(ui, area.shrink(8.0), name, kit::SECONDARY);
+            if response.clicked() {
+                ui.ctx().send_viewport_cmd(command);
+            }
+        }
+    }
+
+    /// Arma player profile (`-name=`): saved ones plus those found on disk.
+    fn profile_menu(&mut self, ui: &mut Ui, area: Rect) {
+        let current = self.selection.player_profile.clone();
+        let response = ui
+            .interact(area, ui.id().with("profile"), Sense::click())
+            .on_hover_text("Arma player profile used at launch");
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Player profile")
+        });
+        kit::fill(ui, area, kit::INPUT);
+        kit::icon(
+            ui,
+            kit::inset(area, 10.0, 14.0, 14.0),
+            "user-profile",
+            kit::SECONDARY,
+        );
+        kit::text(
+            ui,
+            kit::inset(area, 29.0, 50.0, 36.0),
+            current.as_deref().unwrap_or("Default"),
+            Font::Medium.id(11.5),
+            kit::TEXT,
+            Align::Min,
+        );
+        kit::icon(
+            ui,
+            kit::inset(area, 82.0, 12.0, 12.0),
+            "chevron-down",
+            kit::SECONDARY,
+        );
+        let mut profiles = self.options.settings.player_profiles.clone();
+        for profile in &self.options.environment.profiles {
+            if !profiles
+                .iter()
+                .any(|saved| saved.eq_ignore_ascii_case(profile))
+            {
+                profiles.push(profile.clone());
+            }
+        }
+        let mut picked = None;
+        egui::Popup::menu(&response).show(|ui| {
+            if ui
+                .selectable_label(current.is_none(), "Default")
+                .on_hover_text("Let Arma use its last profile")
+                .clicked()
+            {
+                picked = Some(None);
+            }
+            for profile in profiles {
+                if ui
+                    .selectable_label(current.as_ref() == Some(&profile), &profile)
+                    .clicked()
+                {
+                    picked = Some(Some(profile));
+                }
+            }
+        });
+        if let Some(profile) = picked {
+            if let Some(name) = &profile
+                && !self.options.settings.player_profiles.contains(name)
+            {
+                let mut settings = self.options.settings.clone();
+                settings.player_profiles.push(name.clone());
+                self.save_settings(settings);
+            }
+            let mut selection = self.selection.clone();
+            selection.player_profile = profile;
+            self.save_selection(selection);
+        }
+    }
+
+    fn tools_menu(&mut self, ui: &mut Ui) {
+        let game = self
+            .options
+            .environment
+            .game_directory
+            .clone()
+            .map(PathBuf::from);
+        if ui
+            .add_enabled(game.is_some(), egui::Button::new("Open Arma 3 folder"))
+            .clicked()
+            && let Some(game) = game
+        {
+            self.open_folder(&game);
+        }
+        if ui.button("Open settings folder").clicked()
+            && let Ok(path) = crate::persistence::config_path("")
+        {
+            self.open_folder(&path);
+        }
+        if ui.button("Rescan addons").clicked() {
+            self.scan();
+        }
+    }
+
+    fn launch_bar(&mut self, ui: &mut Ui) {
+        let full = ui.max_rect();
+        let (top, right) = (full.bottom() - 88.0, full.width() - 1280.0);
+        ui.painter()
+            .rect_filled(rect(0.0, top, full.width(), 56.0), 0.0, kit::SURFACE);
+        let label = |ui: &Ui, x: f32, value: &str| {
+            kit::text(
+                ui,
+                rect(x, top, 86.0, 56.0),
+                value,
+                Font::Medium.id(12.0),
+                kit::SECONDARY,
+                Align::Min,
+            );
+        };
+        label(ui, 20.0, "Join Server");
+        label(ui, 820.0 + right, "Game Version");
+
+        let servers = &self.options.settings.servers;
+        let mut names = vec!["No server · main menu".to_owned()];
+        names.extend(servers.iter().map(server_label));
+        let current = self.server().map_or_else(|| names[0].clone(), server_label);
+        let status = if self.server().is_some() {
+            kit::TEXT
+        } else {
+            kit::MUTED
+        };
+        if let Some(index) = kit::select(
+            ui,
+            rect(96.0, top + 11.0, 704.0 + right, 34.0),
+            "Join server",
+            &current,
+            Some(status),
+            &names,
+        ) {
+            let id = index.checked_sub(1).map(|index| servers[index].id.clone());
+            self.select_server(id);
+        }
+        kit::select(
+            ui,
+            rect(910.0 + right, top + 11.0, 184.0, 34.0),
+            "Game version",
+            "Arma 3  (x64)",
+            None,
+            &["Arma 3  (x64)".into()],
+        );
+        let ready = self.blocker.is_none() && !self.scanning;
+        let start = kit::button("Start Game")
+            .icon("play")
+            .primary()
+            .enabled(ready)
+            .show(ui, rect(1110.0 + right, top + 11.0, 150.0, 34.0));
+        if start.clicked() {
+            self.start_game();
+        }
+        if let Some(blocker) = &self.blocker {
+            start.on_hover_text(blocker);
+        }
+    }
+
+    fn select_server(&mut self, id: Option<String>) {
+        let mut selection = self.selection.clone();
+        selection.selected_server_id = id;
+        self.save_selection(selection);
+    }
+
+    fn footer(&mut self, ui: &mut Ui) {
+        let full = ui.max_rect();
+        let area = rect(20.0, full.bottom() - 32.0, full.width() - 40.0, 32.0);
+        let left = Rect::from_min_max(area.min, pos2(area.right() - 230.0, area.bottom()));
+        if let Some(notice) = &self.notice {
+            let lifetime = Duration::from_secs(if notice.error { 20 } else { 6 });
+            match lifetime.checked_sub(notice.since.elapsed()) {
+                Some(rest) => ui.ctx().request_repaint_after(rest),
+                None => self.notice = None,
+            }
+        }
+        if let Some(notice) = &self.notice {
+            let color = if notice.error {
+                kit::DANGER
+            } else {
+                kit::ACCENT
+            };
+            kit::text(
+                ui,
+                left,
+                &notice.message,
+                Font::Medium.id(11.0),
+                color,
+                Align::Min,
+            );
+            let response = ui
+                .interact(left, ui.id().with("notice"), Sense::click())
+                .on_hover_text(&notice.message);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &notice.message)
+            });
+            if response.clicked() {
+                self.notice = None;
+            }
+        } else {
+            kit::caption(ui, left, &self.summary(), Align::Min);
+        }
+        let (state, color) = if self.scanning {
+            ("Scanning", kit::ACCENT)
+        } else if self.repositories.busy() {
+            ("Syncing", kit::ACCENT)
+        } else if self.blocker.is_some() {
+            ("Arma 3 not ready", kit::DANGER)
+        } else {
+            ("Ready", kit::TEXT)
+        };
+        let label = format!("{state}  ·  Stepoff {}", env!("CARGO_PKG_VERSION")).to_uppercase();
+        let width = kit::tracked(
+            ui,
+            area,
+            &label,
+            Font::Medium.id(10.0),
+            kit::MUTED,
+            Align::Max,
+            0.6,
+        );
+        kit::dot(
+            ui,
+            pos2(area.right() - width - 12.0, area.center().y),
+            6.0,
+            color,
+        );
+    }
+
+    fn summary(&self) -> String {
+        let profile = format!(
+            "Profile: {}",
+            self.selection
+                .player_profile
+                .as_deref()
+                .unwrap_or("Default")
+        );
+        let addons = kit::count(self.modline.len(), "addon");
+        match self.screen {
+            Screen::Addons => format!(
+                "{profile}  ·  {} active ({addons} · {})",
+                kit::count(self.active_groups(), "group"),
+                kit::bytes(self.total_size(&self.modline)),
+            ),
+            Screen::AddonOptions => format!(
+                "{profile}  ·  {}  ·  {} set  ·  {}",
+                kit::count(self.sources.len(), "search directory"),
+                kit::count(self.selection.load_order.len(), "priority"),
+                self.conflicts().unwrap_or_else(|| "No conflicts".into()),
+            ),
+            Screen::LauncherOptions => format!(
+                "{profile}  ·  Arma 3 x64  ·  {} active  ·  {addons} in modline",
+                kit::count(
+                    launcher_options::arguments(&self.options.settings).len(),
+                    "startup flag"
+                ),
+            ),
+            Screen::Online => format!(
+                "Online: {}",
+                kit::count(self.options.settings.servers.len(), "favorite server")
+            ),
+            Screen::ExternalApps => "External apps: none configured".into(),
+            Screen::Repositories => self.repository_summary(),
+        }
+    }
+
+    fn active_groups(&self) -> usize {
+        self.groups
+            .iter()
+            .filter(|group| self.selection.active_group_ids.contains(&group.id))
+            .count()
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.palette = match self.palette {
+                Some(_) => None,
+                None => Some(Default::default()),
+            };
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F5)) {
+            self.scan();
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive();
+        self.shortcuts(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(kit::CANVAS))
+            .show(ctx, |ui| {
+                self.top_bar(ui);
+                let full = ui.max_rect();
+                // The area between the title bar and the launch bar.
+                let body = Rect::from_min_max(
+                    pos2(20.0, 72.0),
+                    pos2(full.right() - 20.0, full.bottom() - 104.0),
+                );
+                match self.screen {
+                    Screen::Addons => self.addons_screen(ui, body),
+                    Screen::AddonOptions => self.addon_options_screen(ui, body),
+                    Screen::LauncherOptions => self.launcher_options_screen(ui, body),
+                    Screen::Online => self.online_screen(ui, body),
+                    Screen::ExternalApps => self.external_apps_screen(ui, body),
+                    Screen::Repositories => self.repositories_screen(ui, body),
+                }
+                self.launch_bar(ui);
+                self.footer(ui);
+            });
+        self.dialogs(ctx);
+        resize_edges(ctx);
+    }
+}
+
+/// The window has no system frame, so its borders have to resize it here.
+fn resize_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon, ResizeDirection as Edge};
+    let (pointer, screen, pressed, fixed) = ctx.input(|input| {
+        let viewport = input.viewport();
+        (
+            input.pointer.hover_pos(),
+            input.screen_rect(),
+            input.pointer.primary_pressed(),
+            viewport.maximized.unwrap_or(false) || viewport.fullscreen.unwrap_or(false),
+        )
+    });
+    let Some(at) = pointer.filter(|_| !fixed) else {
+        return;
+    };
+    const GRIP: f32 = 5.0;
+    let (west, east) = (at.x < screen.left() + GRIP, at.x > screen.right() - GRIP);
+    let (north, south) = (at.y < screen.top() + GRIP, at.y > screen.bottom() - GRIP);
+    let (edge, cursor) = match (north, south, west, east) {
+        (true, _, true, _) => (Edge::NorthWest, CursorIcon::ResizeNwSe),
+        (true, _, _, true) => (Edge::NorthEast, CursorIcon::ResizeNeSw),
+        (_, true, true, _) => (Edge::SouthWest, CursorIcon::ResizeNeSw),
+        (_, true, _, true) => (Edge::SouthEast, CursorIcon::ResizeNwSe),
+        (true, ..) => (Edge::North, CursorIcon::ResizeVertical),
+        (_, true, ..) => (Edge::South, CursorIcon::ResizeVertical),
+        (_, _, true, _) => (Edge::West, CursorIcon::ResizeHorizontal),
+        (_, _, _, true) => (Edge::East, CursorIcon::ResizeHorizontal),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if pressed {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(edge));
+    }
+}
+
+/// Unit mods are known by their `@folder`; Workshop folders are bare numbers.
+fn addon_name(addon: &DiscoveredAddon) -> &str {
+    if addon.folder.starts_with('@') {
+        &addon.folder
+    } else {
+        &addon.name
+    }
+}
+
+fn server_label(server: &SavedServer) -> String {
+    format!("{}  ·  {}:{}", server.name, server.address, server.port)
+}
+
+fn load<T: Default>(result: Result<T, String>, errors: &mut Vec<String>) -> T {
+    result.unwrap_or_else(|error| {
+        errors.push(error);
+        T::default()
+    })
+}
+
+fn new_id(prefix: &str) -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{prefix}-{stamp:x}")
+}

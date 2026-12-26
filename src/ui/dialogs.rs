@@ -1,0 +1,910 @@
+//! Modal dialogs, the Ctrl+K palette and the launch status.
+
+use std::path::Path;
+
+use eframe::egui::{self, Align, Context, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
+
+use super::{
+    App, FolderTarget, Screen, addon_name,
+    kit::{self, Font, rect},
+    new_id, server_label,
+};
+use crate::{addon_groups::AddonGroup, launcher_options::SavedServer, sources};
+
+pub(super) enum Dialog {
+    Group(GroupForm),
+    Server(ServerForm),
+    Repository(RepositoryForm),
+    Modsets,
+    Confirm(Confirm),
+}
+
+#[derive(Default)]
+pub(super) struct GroupForm {
+    pub name: String,
+    /// Existing group to rename; `None` creates one.
+    pub rename: Option<String>,
+    pub focused: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ServerForm {
+    id: Option<String>,
+    name: String,
+    address: String,
+    port: String,
+    password: String,
+    error: Option<String>,
+}
+
+impl ServerForm {
+    pub fn edit(server: &SavedServer) -> Self {
+        Self {
+            id: Some(server.id.clone()),
+            name: server.name.clone(),
+            address: server.address.clone(),
+            port: server.port.to_string(),
+            password: server.password.clone().unwrap_or_default(),
+            error: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RepositoryForm {
+    url: String,
+    pub destination: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+pub(super) enum Confirm {
+    Group(String),
+    Server(String),
+    Repository(String),
+    Source(String),
+}
+
+#[derive(Default)]
+pub(super) struct Palette {
+    query: String,
+    index: usize,
+}
+
+#[derive(Clone)]
+enum Jump {
+    Screen(Screen),
+    Addon(String),
+    Group(String),
+    Server(String),
+}
+
+pub(super) struct Launch {
+    result: Option<Result<(), String>>,
+    finished: f64,
+}
+
+impl Launch {
+    pub fn new() -> Self {
+        Self {
+            result: None,
+            finished: 0.0,
+        }
+    }
+
+    pub fn finish(&mut self, result: Result<(), String>) {
+        self.result = Some(result);
+    }
+
+    pub fn running(&self) -> bool {
+        self.result.is_none()
+    }
+}
+
+impl App {
+    pub(super) fn dialogs(&mut self, ctx: &Context) {
+        if let Some(dialog) = self.dialog.take() {
+            let keep = match dialog {
+                Dialog::Group(form) => self.group_dialog(ctx, form),
+                Dialog::Server(form) => self.server_dialog(ctx, form),
+                Dialog::Repository(form) => self.repository_dialog(ctx, form),
+                Dialog::Modsets => self.modsets_dialog(ctx),
+                Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
+            };
+            // An action inside the dialog may have opened the next one.
+            if self.dialog.is_none() {
+                self.dialog = keep;
+            }
+        }
+        if let Some(palette) = self.palette.take() {
+            self.palette = self.palette_dialog(ctx, palette);
+        }
+        if let Some(launch) = self.launch.take() {
+            self.launch = self.launch_dialog(ctx, launch);
+        }
+    }
+
+    fn group_dialog(&mut self, ctx: &Context, mut form: GroupForm) -> Option<Dialog> {
+        let title = if form.rename.is_some() {
+            "Rename group"
+        } else {
+            "New group"
+        };
+        let name = form.name.trim().to_owned();
+        let taken = self.groups.iter().any(|group| {
+            Some(&group.id) != form.rename.as_ref() && group.name.eq_ignore_ascii_case(&name)
+        });
+        let mut answer = Answer::Open;
+        let closed = kit::modal(ctx, "group", vec2(420.0, 190.0), |ui, area| {
+            let mut y = title_row(ui, area, title);
+            let response = field(ui, area, &mut y, "Group name", &mut form.name, "", false);
+            if !form.focused {
+                response.request_focus();
+                form.focused = true;
+            }
+            let submit = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            answer = buttons(
+                ui,
+                area,
+                "Save",
+                !name.is_empty() && !taken,
+                taken.then_some("Another group has this name"),
+            );
+            if submit && !name.is_empty() && !taken {
+                answer = Answer::Accept;
+            }
+        });
+        if matches!(answer, Answer::Accept) {
+            let mut groups = self.groups.clone();
+            if let Some(id) = &form.rename {
+                if let Some(group) = groups.iter_mut().find(|group| group.id == *id) {
+                    group.name = name;
+                }
+            } else {
+                groups.push(AddonGroup {
+                    id: new_id("group"),
+                    name,
+                    addon_ids: Vec::new(),
+                    source: None,
+                });
+            }
+            self.save_groups(groups);
+            return None;
+        }
+        (!closed && matches!(answer, Answer::Open)).then_some(Dialog::Group(form))
+    }
+
+    fn server_dialog(&mut self, ctx: &Context, mut form: ServerForm) -> Option<Dialog> {
+        let title = if form.id.is_some() {
+            "Edit server"
+        } else {
+            "Add server"
+        };
+        let mut answer = Answer::Open;
+        let closed = kit::modal(ctx, "server", vec2(460.0, 400.0), |ui, area| {
+            let mut y = title_row(ui, area, title);
+            field(ui, area, &mut y, "Name", &mut form.name, "", false);
+            field(
+                ui,
+                area,
+                &mut y,
+                "Address",
+                &mut form.address,
+                "IP or hostname",
+                true,
+            );
+            field(ui, area, &mut y, "Port", &mut form.port, "2302", true);
+            field(
+                ui,
+                area,
+                &mut y,
+                "Password (saved unencrypted)",
+                &mut form.password,
+                "Optional",
+                true,
+            );
+            answer = buttons(
+                ui,
+                area,
+                "Save",
+                !form.name.trim().is_empty() && !form.address.trim().is_empty(),
+                form.error.as_deref(),
+            );
+        });
+        if matches!(answer, Answer::Accept) {
+            let port = match form.port.trim() {
+                "" => Ok(2302),
+                port => port.parse::<u16>(),
+            };
+            let Ok(port) = port else {
+                form.error = Some("Port must be a number up to 65535".into());
+                return Some(Dialog::Server(form));
+            };
+            let server = SavedServer {
+                id: form.id.clone().unwrap_or_else(|| new_id("server")),
+                name: form.name.trim().into(),
+                address: form.address.trim().into(),
+                port,
+                password: (!form.password.is_empty()).then(|| form.password.clone()),
+            };
+            let mut settings = self.options.settings.clone();
+            match settings
+                .servers
+                .iter_mut()
+                .find(|item| item.id == server.id)
+            {
+                Some(item) => *item = server,
+                None => settings.servers.push(server),
+            }
+            // Keep the form open on a rejected address instead of losing input.
+            if let Err(error) = crate::launcher_options::check(&settings) {
+                form.error = Some(error);
+                return Some(Dialog::Server(form));
+            }
+            self.save_settings(settings);
+            return None;
+        }
+        (!closed && matches!(answer, Answer::Open)).then_some(Dialog::Server(form))
+    }
+
+    fn repository_dialog(&mut self, ctx: &Context, mut form: RepositoryForm) -> Option<Dialog> {
+        let mut answer = Answer::Open;
+        let mut browse = false;
+        let closed = kit::modal(ctx, "repository", vec2(560.0, 270.0), |ui, area| {
+            let mut y = title_row(ui, area, "Add repository");
+            field(
+                ui,
+                area,
+                &mut y,
+                "Autoconfig URL",
+                &mut form.url,
+                "https://example.org/.a3s/autoconfig",
+                true,
+            );
+            let narrow = Rect::from_min_max(area.min, pos2(area.right() - 108.0, area.bottom()));
+            let row = y;
+            field(
+                ui,
+                narrow,
+                &mut y,
+                "Download folder",
+                &mut form.destination,
+                "",
+                true,
+            );
+            browse = kit::button("Browse")
+                .show(ui, rect(area.right() - 116.0, row + 22.0, 92.0, 36.0))
+                .clicked();
+            let ready = !form.busy
+                && !form.url.trim().is_empty()
+                && Path::new(form.destination.trim()).is_absolute();
+            let label = if form.busy { "Connecting…" } else { "Add" };
+            answer = buttons(ui, area, label, ready, form.error.as_deref());
+        });
+        if browse {
+            self.pick_folder(FolderTarget::Repository, "Select the download folder");
+        }
+        if matches!(answer, Answer::Accept) {
+            form.busy = true;
+            form.error = None;
+            self.preview_repository(
+                form.url.trim().to_owned(),
+                form.destination.trim().to_owned(),
+            );
+            return Some(Dialog::Repository(form));
+        }
+        (!closed && matches!(answer, Answer::Open)).then_some(Dialog::Repository(form))
+    }
+
+    pub(super) fn open_modsets(&mut self) {
+        self.connect_all();
+        self.dialog = Some(Dialog::Modsets);
+    }
+
+    fn modsets_dialog(&mut self, ctx: &Context) -> Option<Dialog> {
+        let repositories = self.repositories.modsets();
+        let mut apply = None;
+        let mut close = false;
+        let closed = kit::modal(ctx, "modsets", vec2(560.0, 440.0), |ui, area| {
+            let y = title_row(ui, area, "Repository modsets");
+            kit::text(
+                ui,
+                rect(area.left() + 24.0, y - 12.0, area.width() - 48.0, 18.0),
+                "Copies a modset into its own addon group, replacing that group's addons.",
+                Font::Regular.id(11.5),
+                kit::MUTED,
+                Align::Min,
+            );
+            let list = Rect::from_min_max(
+                pos2(area.left(), y + 16.0),
+                pos2(area.right(), area.bottom() - 60.0),
+            );
+            if repositories.is_empty() {
+                super::addons::empty(
+                    ui,
+                    list,
+                    "No repositories yet",
+                    "Add one on the Repositories tab.",
+                );
+            }
+            kit::scroll(ui, list, "modset-list", |ui| {
+                for (saved, modsets) in &repositories {
+                    let (row, _) = kit::row(ui, 34.0, Sense::hover());
+                    kit::subheading(ui, row.shrink2(vec2(24.0, 0.0)), &saved.name.to_uppercase());
+                    let note = match modsets {
+                        None => Some("Not connected"),
+                        Some(list) if list.is_empty() => Some("Publishes no modsets"),
+                        Some(_) => None,
+                    };
+                    if let Some(note) = note {
+                        kit::text(
+                            ui,
+                            row.shrink2(vec2(24.0, 0.0)),
+                            note,
+                            Font::Regular.id(11.0),
+                            kit::MUTED,
+                            Align::Max,
+                        );
+                    }
+                    for modset in modsets.iter().flatten() {
+                        let (row, _) = kit::row(ui, 44.0, Sense::hover());
+                        kit::text(
+                            ui,
+                            Rect::from_min_max(
+                                pos2(row.left() + 24.0, row.top()),
+                                pos2(row.right() - 240.0, row.bottom()),
+                            ),
+                            &modset.name,
+                            Font::Medium.id(12.5),
+                            kit::TEXT,
+                            Align::Min,
+                        );
+                        kit::text(
+                            ui,
+                            kit::inset_right(row, 140.0, 90.0, 44.0),
+                            &kit::count(modset.addons.len(), "addon"),
+                            Font::Regular.id(11.0),
+                            kit::MUTED,
+                            Align::Max,
+                        );
+                        if kit::button("Apply")
+                            .size(11.5)
+                            .salt((&saved.id, &modset.name))
+                            .show(ui, kit::inset_right(row, 24.0, 100.0, 28.0))
+                            .clicked()
+                        {
+                            apply = Some((saved.clone(), modset.clone()));
+                        }
+                    }
+                }
+            });
+            close = kit::button("Close")
+                .show(
+                    ui,
+                    rect(area.right() - 124.0, area.bottom() - 50.0, 100.0, 34.0),
+                )
+                .clicked();
+        });
+        if let Some((saved, modset)) = apply {
+            self.apply_modset(&saved, &modset);
+        }
+        (!closed && !close).then_some(Dialog::Modsets)
+    }
+
+    fn confirm_dialog(&mut self, ctx: &Context, confirm: Confirm) -> Option<Dialog> {
+        let (title, body) = match &confirm {
+            Confirm::Group(id) => (
+                "Delete group?",
+                format!(
+                    "{} will be deleted. The addons stay on disk.",
+                    self.groups
+                        .iter()
+                        .find(|group| group.id == *id)
+                        .map_or("This group", |group| &group.name)
+                ),
+            ),
+            Confirm::Server(id) => (
+                "Delete server?",
+                format!(
+                    "{} will be removed from your favorites.",
+                    self.options
+                        .settings
+                        .servers
+                        .iter()
+                        .find(|server| server.id == *id)
+                        .map_or("This server", |server| &server.name)
+                ),
+            ),
+            Confirm::Repository(id) => (
+                "Remove repository?",
+                format!(
+                    "{} will be removed. Downloaded addons stay on disk.",
+                    self.repositories
+                        .saved
+                        .iter()
+                        .find(|saved| saved.id == *id)
+                        .map_or("This repository", |saved| &saved.name)
+                ),
+            ),
+            Confirm::Source(id) => (
+                "Remove addon folder?",
+                format!(
+                    "{} will no longer be scanned. Its files stay on disk.",
+                    self.source_name(id)
+                ),
+            ),
+        };
+        let mut answer = Answer::Open;
+        let closed = kit::modal(ctx, "confirm", vec2(440.0, 160.0), |ui, area| {
+            let y = title_row(ui, area, title);
+            kit::text(
+                ui,
+                rect(area.left() + 24.0, y - 8.0, area.width() - 48.0, 24.0),
+                &body,
+                Font::Regular.id(12.0),
+                kit::SECONDARY,
+                Align::Min,
+            );
+            answer = buttons(ui, area, "Remove", true, None);
+        });
+        if matches!(answer, Answer::Accept) {
+            match confirm {
+                Confirm::Group(id) => {
+                    let mut groups = self.groups.clone();
+                    groups.retain(|group| group.id != id);
+                    self.save_groups(groups);
+                    let mut selection = self.selection.clone();
+                    selection.set_active(&id, false);
+                    selection.disabled.remove(&id);
+                    self.save_selection(selection);
+                }
+                Confirm::Server(id) => {
+                    let mut settings = self.options.settings.clone();
+                    settings.servers.retain(|server| server.id != id);
+                    self.save_settings(settings);
+                    if self.selection.selected_server_id.as_ref() == Some(&id) {
+                        self.select_server(None);
+                    }
+                }
+                Confirm::Repository(id) => self.remove_repository(&id),
+                Confirm::Source(id) => self.change_sources(sources::remove(&id)),
+            }
+            return None;
+        }
+        (!closed && matches!(answer, Answer::Open)).then_some(Dialog::Confirm(confirm))
+    }
+
+    fn matches(&self, query: &str) -> Vec<(Jump, &'static str, String, String)> {
+        let query = query.trim().to_lowercase();
+        let hit = |value: &str| value.to_lowercase().contains(&query);
+        let mut found = Screen::ALL
+            .iter()
+            .filter(|(_, label, ..)| hit(label))
+            .map(|(screen, label, _, icon, description)| {
+                (
+                    Jump::Screen(*screen),
+                    *icon,
+                    (*label).to_owned(),
+                    (*description).to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if query.is_empty() {
+            return found;
+        }
+        found.extend(
+            self.groups
+                .iter()
+                .filter(|group| hit(&group.name))
+                .map(|group| {
+                    (
+                        Jump::Group(group.id.clone()),
+                        "folder",
+                        group.name.clone(),
+                        format!(
+                            "Addon group · {}",
+                            kit::count(group.addon_ids.len(), "addon")
+                        ),
+                    )
+                }),
+        );
+        found.extend(
+            self.options
+                .settings
+                .servers
+                .iter()
+                .filter(|server| hit(&server.name) || hit(&server.address))
+                .map(|server| {
+                    (
+                        Jump::Server(server.id.clone()),
+                        "server",
+                        server.name.clone(),
+                        format!("Select server · {}", server_label(server)),
+                    )
+                }),
+        );
+        found.extend(
+            self.catalog
+                .iter()
+                .filter(|addon| hit(addon_name(addon)) || hit(&addon.name))
+                .take(50)
+                .map(|addon| {
+                    (
+                        Jump::Addon(addon.id.clone()),
+                        "tree-view",
+                        addon_name(addon).to_owned(),
+                        format!("Addon · {}", self.source_name(&addon.source_id)),
+                    )
+                }),
+        );
+        found
+    }
+
+    fn palette_dialog(&mut self, ctx: &Context, mut palette: Palette) -> Option<Palette> {
+        let mut jump = None;
+        let mut close = false;
+        let (up, down, enter) = ctx.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+                input.key_pressed(Key::Enter),
+            )
+        });
+        let closed = kit::modal(ctx, "palette", vec2(620.0, 428.0), |ui, area| {
+            kit::icon(
+                ui,
+                rect(area.left() + 20.0, area.top() + 20.0, 16.0, 16.0),
+                "search",
+                kit::ACCENT,
+            );
+            let response = ui.put(
+                rect(area.left() + 48.0, area.top() + 18.0, 480.0, 20.0),
+                egui::TextEdit::singleline(&mut palette.query)
+                    .frame(false)
+                    .margin(egui::Vec2::ZERO)
+                    .font(Font::Regular.id(13.5))
+                    .text_color(kit::TEXT)
+                    .hint_text("Search screens, addons, groups, or servers..."),
+            );
+            response.request_focus();
+            if response.changed() {
+                palette.index = 0;
+            }
+            let results = self.matches(&palette.query);
+            let last = results.len().saturating_sub(1);
+            if down {
+                palette.index += 1;
+            }
+            if up {
+                palette.index = palette.index.saturating_sub(1);
+            }
+            palette.index = palette.index.min(last);
+            if kit::button("ESC")
+                .size(10.0)
+                .show(ui, rect(area.right() - 68.0, area.top() + 16.0, 48.0, 24.0))
+                .clicked()
+            {
+                close = true;
+            }
+            let list = Rect::from_min_max(
+                pos2(area.left() + 12.0, area.top() + 68.0),
+                pos2(area.right() - 12.0, area.bottom() - 52.0),
+            );
+            if results.is_empty() {
+                super::addons::empty(ui, list, "No matches", "Try part of a name.");
+            }
+            kit::scroll(ui, list, "results", |ui| {
+                for (index, (target, icon, label, description)) in results.iter().enumerate() {
+                    let active = index == palette.index;
+                    let (row, response) = kit::row(ui, 50.0, Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            format!("Go to {label}"),
+                        )
+                    });
+                    let row = rect(row.left(), row.top(), row.width(), 48.0);
+                    kit::row_background(ui, row, active, active, response.hovered());
+                    if active && (up || down) {
+                        response.scroll_to_me(None);
+                    }
+                    kit::icon(
+                        ui,
+                        kit::inset(row, 14.0, 16.0, 16.0),
+                        icon,
+                        if active { kit::ACCENT } else { kit::SECONDARY },
+                    );
+                    let width = row.width() - 90.0;
+                    kit::text(
+                        ui,
+                        rect(row.left() + 42.0, row.top() + 7.0, width, 18.0),
+                        label,
+                        Font::Semi.id(13.0),
+                        kit::TEXT,
+                        Align::Min,
+                    );
+                    kit::text(
+                        ui,
+                        rect(row.left() + 42.0, row.top() + 26.0, width, 15.0),
+                        description,
+                        Font::Regular.id(11.0),
+                        kit::MUTED,
+                        Align::Min,
+                    );
+                    if response.clicked() || (active && enter) {
+                        jump = Some(target.clone());
+                    }
+                }
+            });
+            kit::text(
+                ui,
+                rect(area.left() + 20.0, area.bottom() - 46.0, 460.0, 46.0),
+                "Click to jump  ·  ↑↓ Navigate  ·  Enter Open",
+                Font::Regular.id(10.5),
+                kit::MUTED,
+                Align::Min,
+            );
+            if kit::button("Close")
+                .size(11.5)
+                .show(
+                    ui,
+                    rect(area.right() - 94.0, area.bottom() - 37.0, 76.0, 28.0),
+                )
+                .clicked()
+            {
+                close = true;
+            }
+        });
+        let Some(jump) = jump else {
+            return (!closed && !close).then_some(palette);
+        };
+        match jump {
+            Jump::Screen(screen) => self.screen = screen,
+            Jump::Addon(id) => {
+                self.screen = Screen::Addons;
+                if let Some(source) = self.addon(&id).map(|addon| addon.source_id.clone()) {
+                    self.addons.open_sources.insert(source);
+                }
+                self.addons.reveal(id);
+            }
+            Jump::Group(id) => {
+                self.screen = Screen::Addons;
+                self.addons.open_groups.insert(id);
+            }
+            Jump::Server(id) => {
+                self.screen = Screen::Online;
+                self.select_server(Some(id));
+            }
+        }
+        None
+    }
+
+    fn launch_dialog(&mut self, ctx: &Context, mut launch: Launch) -> Option<Launch> {
+        let now = ctx.input(|input| input.time);
+        if matches!(launch.result, Some(Ok(()))) {
+            if launch.finished == 0.0 {
+                launch.finished = now;
+            } else if now - launch.finished > 2.5 {
+                return None;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let failed = matches!(launch.result, Some(Err(_)));
+        let mut close = false;
+        kit::modal(ctx, "launch", vec2(560.0, 330.0), |ui, area| {
+            let left = area.left() + 28.0;
+            kit::icon(
+                ui,
+                rect(left, area.top() + 28.0, 34.0, 34.0),
+                "stepoff",
+                kit::TEXT,
+            );
+            kit::text(
+                ui,
+                rect(left + 44.0, area.top() + 24.0, 440.0, 24.0),
+                match &launch.result {
+                    None => "Launching Arma 3 (x64)",
+                    Some(Ok(())) => "Arma 3 is starting",
+                    Some(Err(_)) => "Arma 3 did not start",
+                },
+                Font::Bold.id(18.0),
+                kit::TEXT,
+                Align::Min,
+            );
+            kit::text(
+                ui,
+                rect(left + 44.0, area.top() + 50.0, 440.0, 18.0),
+                &self.server().map_or_else(
+                    || "Target: main menu".into(),
+                    |server| format!("Target: {}", server_label(server)),
+                ),
+                Font::Regular.id(11.5),
+                kit::SECONDARY,
+                Align::Min,
+            );
+            let row = |index: f32| {
+                rect(
+                    left,
+                    area.top() + 96.0 + index * 50.0,
+                    area.width() - 56.0,
+                    44.0,
+                )
+            };
+            let mods = row(0.0);
+            kit::icon(
+                ui,
+                kit::inset(mods, 17.0, 12.0, 12.0),
+                "list-view",
+                kit::SECONDARY,
+            );
+            kit::text(
+                ui,
+                kit::inset(mods, 44.0, 260.0, 44.0),
+                "Load order",
+                Font::Medium.id(12.5),
+                kit::TEXT,
+                Align::Min,
+            );
+            kit::text(
+                ui,
+                kit::inset_right(mods, 14.0, 200.0, 44.0),
+                &format!(
+                    "{} · {}",
+                    kit::count(self.modline.len(), "mod"),
+                    kit::bytes(self.total_size(&self.modline))
+                ),
+                Font::Mono.id(11.0),
+                kit::TEXT,
+                Align::Max,
+            );
+            let state = row(1.0);
+            if let Some(Err(error)) = &launch.result {
+                let message =
+                    Rect::from_min_max(state.min, pos2(state.right(), area.bottom() - 70.0));
+                kit::scroll(ui, message, "launch-error", |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(error).size(12.0).color(kit::DANGER))
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+            } else {
+                kit::row_background(ui, state, true, true, false);
+                kit::dot(
+                    ui,
+                    pos2(state.left() + 23.0, state.center().y),
+                    8.0,
+                    kit::ACCENT,
+                );
+                kit::text(
+                    ui,
+                    kit::inset(state, 44.0, 400.0, 44.0),
+                    if launch.running() {
+                        "Checking addons and starting the game…"
+                    } else {
+                        "Game process is running"
+                    },
+                    Font::Semi.id(12.5),
+                    kit::TEXT,
+                    Align::Min,
+                );
+                let done = (!launch.running()).then_some(1.0);
+                kit::progress(
+                    ui,
+                    rect(left, state.bottom() + 24.0, state.width(), 6.0),
+                    done,
+                );
+            }
+            // Once the process is being created there is nothing safe to
+            // cancel, so the button only dismisses this window.
+            let label = if launch.running() { "Hide" } else { "Close" };
+            if kit::button(label)
+                .show(
+                    ui,
+                    rect(area.right() - 156.0, area.bottom() - 51.0, 128.0, 34.0),
+                )
+                .clicked()
+            {
+                close = true;
+            }
+            if failed
+                && kit::button("Open log folder")
+                    .show(ui, rect(left, area.bottom() - 51.0, 140.0, 34.0))
+                    .clicked()
+            {
+                close = true;
+                match crate::game_launch::log_directory() {
+                    Ok(path) => self.open_folder(&path),
+                    Err(error) => self.report(Err(error)),
+                }
+            }
+        });
+        (!close).then_some(launch)
+    }
+}
+
+enum Answer {
+    Open,
+    Accept,
+    Cancel,
+}
+
+/// Paints the title; returns where the content below it starts.
+fn title_row(ui: &Ui, area: Rect, title: &str) -> f32 {
+    kit::text(
+        ui,
+        rect(
+            area.left() + 24.0,
+            area.top() + 18.0,
+            area.width() - 48.0,
+            24.0,
+        ),
+        title,
+        Font::Bold.id(16.0),
+        kit::TEXT,
+        Align::Min,
+    );
+    area.top() + 56.0
+}
+
+/// Labelled text field; advances `y` past itself.
+fn field(
+    ui: &mut Ui,
+    area: Rect,
+    y: &mut f32,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    mono: bool,
+) -> egui::Response {
+    let (left, width) = (area.left() + 24.0, area.width() - 48.0);
+    kit::text(
+        ui,
+        rect(left, *y, width, 18.0),
+        label,
+        Font::Medium.id(11.5),
+        kit::SECONDARY,
+        Align::Min,
+    );
+    let response = kit::input(
+        ui,
+        rect(left, *y + 22.0, width, 36.0),
+        label,
+        value,
+        hint,
+        mono,
+    );
+    *y += 70.0;
+    response
+}
+
+fn buttons(ui: &Ui, area: Rect, accept: &str, enabled: bool, error: Option<&str>) -> Answer {
+    let y = area.bottom() - 50.0;
+    if let Some(error) = error {
+        let message = rect(area.left() + 24.0, y, area.width() - 264.0, 34.0);
+        kit::text(
+            ui,
+            message,
+            error,
+            Font::Regular.id(11.5),
+            kit::DANGER,
+            Align::Min,
+        );
+        ui.interact(message, ui.id().with("form-error"), Sense::hover())
+            .on_hover_text(error);
+    }
+    let accepted = kit::button(accept)
+        .primary()
+        .enabled(enabled)
+        .show(ui, rect(area.right() - 124.0, y, 100.0, 34.0))
+        .clicked();
+    let cancelled = kit::button("Cancel")
+        .show(ui, rect(area.right() - 232.0, y, 100.0, 34.0))
+        .clicked();
+    match (accepted, cancelled) {
+        (true, _) => Answer::Accept,
+        (_, true) => Answer::Cancel,
+        _ => Answer::Open,
+    }
+}

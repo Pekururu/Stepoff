@@ -1,0 +1,52 @@
+//! Shared by the UI tests. `STEPOFF_SHOTS` names a folder for screenshots.
+
+use std::{path::Path, time::Duration};
+
+use eframe::egui::vec2;
+use egui_kittest::{Harness, kittest::Queryable};
+use stepoff::ui::App;
+
+/// Points every settings folder at `home`. Call before anything else runs.
+pub fn isolate(home: &Path) -> std::path::PathBuf {
+    let config = home.join("config");
+    // SAFETY: each UI test binary holds one test, so no other thread exists.
+    unsafe {
+        std::env::set_var("USERPROFILE", home);
+        std::env::set_var("LOCALAPPDATA", &config);
+        std::env::set_var("XDG_CONFIG_HOME", &config);
+    }
+    config
+}
+
+pub fn start() -> Harness<'static, App> {
+    // egui_kittest 0.32 clicks at physical coordinates: keep the scale at 1.
+    let mut harness = Harness::builder()
+        .with_size(vec2(1280.0, 860.0))
+        .with_pixels_per_point(1.0)
+        .with_step_dt(0.05)
+        .build_eframe(|cc| App::new(&cc.egui_ctx));
+    settle(&mut harness);
+    harness
+}
+
+pub fn settle(harness: &mut Harness<App>) {
+    // Scans run on threads, so give their results a moment to arrive.
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(25));
+        harness.step();
+    }
+}
+
+pub fn click(harness: &mut Harness<App>, label: &str) {
+    harness.get_by_label(label).click();
+    settle(harness);
+}
+
+pub fn shot(harness: &mut Harness<App>, name: &str) {
+    if let Some(folder) = std::env::var_os("STEPOFF_SHOTS") {
+        let image = harness.render().expect("render");
+        image
+            .save(Path::new(&folder).join(format!("{name}.png")))
+            .unwrap();
+    }
+}
