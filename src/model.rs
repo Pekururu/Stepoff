@@ -136,17 +136,7 @@ pub enum CheckPhase {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VoiceRuntimeComponent {
-    pub id: String,
-    pub label: String,
-    pub installed: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct VoiceStatus {
-    pub game_directory: Option<String>,
-    pub prefix_directory: Option<String>,
     pub prefix_initialized: bool,
     pub protontricks_available: bool,
     pub protontricks_launch_available: bool,
@@ -156,14 +146,7 @@ pub struct VoiceStatus {
     pub teamspeak_executable: Option<String>,
     pub teamspeak_installed: bool,
     pub teamspeak_running: bool,
-    pub plugin_directory: Option<String>,
-    pub cba_directory: Option<String>,
-    pub radio_plugins: Vec<RadioPluginStatus>,
     pub dark_theme_installed: bool,
-    pub dark_theme_path: Option<String>,
-    pub runtime_components: Vec<VoiceRuntimeComponent>,
-    pub ready: bool,
-    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -186,29 +169,9 @@ pub struct RuntimeSetupResult {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InstallerLaunchResult {
-    pub process_id: u32,
-    pub backup_archive: String,
-    pub installer: String,
-    pub log_file: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PluginInstallResult {
     pub destination: String,
     pub backup: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RadioPluginStatus {
-    pub id: String,
-    pub label: String,
-    pub mod_directory: Option<String>,
-    pub plugin_source: Option<String>,
-    pub plugin_installed: bool,
-    pub plugin_destination: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

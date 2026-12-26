@@ -90,18 +90,20 @@ pub fn report() -> DiagnosticReport {
     });
     checks.push(DiagnosticCheck {
         id: "voice".into(),
-        label: "ACRE voice integration".into(),
-        status: if voice.ready {
+        label: "TeamSpeak 3".into(),
+        status: if voice.teamspeak_installed {
             DiagnosticStatus::Pass
         } else {
             DiagnosticStatus::Warning
         },
-        summary: if voice.ready {
-            "Ready".into()
+        summary: if voice.teamspeak_installed {
+            "Installed".into()
         } else {
-            "Setup incomplete".into()
+            "Not installed".into()
         },
-        detail: voice.notes.join(" "),
+        detail: voice
+            .teamspeak_executable
+            .unwrap_or_else(|| "ACRE2 and TFAR need it in Arma's prefix.".into()),
     });
     if let Some(item) = installation.as_ref() {
         checks.push(space_check(&item.game_directory));
@@ -594,7 +596,7 @@ pub fn host_dependencies() -> Vec<HostDependency> {
         dep(
             "protontricks",
             "protontricks",
-            "TeamSpeak and ACRE voice setup",
+            "starting Arma and TeamSpeak",
             on_path("protontricks") && on_path("protontricks-launch"),
             "Install the protontricks package (or `pipx install protontricks`); the Flatpak build is not sufficient.",
         ),

@@ -4,51 +4,22 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use walkdir::WalkDir;
-
 use crate::model::{
-    InstallerLaunchResult, PluginInstallResult, ProcessLaunchResult, RadioPluginStatus,
-    RuntimeComponentResult, RuntimeSetupResult, VoiceRuntimeComponent, VoiceStatus,
+    PluginInstallResult, ProcessLaunchResult, RuntimeComponentResult, RuntimeSetupResult,
+    VoiceStatus,
 };
 
 const APP_ID: &str = "107410";
 
-/// Supported radio mods and how to recognise their TeamSpeak 3 plugin.
-/// Both plugins install the same way and coexist in TeamSpeak; the mission's
-/// loaded mods decide which radio is active in game.
-struct RadioSpec {
-    id: &'static str,
-    label: &'static str,
-    mod_keys: &'static [&'static str],
-    plugin_names: &'static [&'static str],
-}
-
-const RADIOS: &[RadioSpec] = &[
-    RadioSpec {
-        id: "acre2",
-        label: "ACRE2",
-        mod_keys: &["acre2"],
-        plugin_names: &["acre2_win64.dll", "acre2_win64.ts3_plugin"],
-    },
-    RadioSpec {
-        id: "tfar",
-        label: "TFAR",
-        mod_keys: &["task_force_radio", "tfar"],
-        plugin_names: &[
-            "task_force_radio_win64.dll",
-            "task_force_radio_win64.ts3_plugin",
-            "tfar_win64.dll",
-            "tfar_win64.ts3_plugin",
-        ],
-    },
-];
 const TS_VERSION: &str = "3.6.2";
 const TS_URL: &str =
     "https://files.teamspeak-services.com/releases/client/3.6.2/TeamSpeak3-Client-win64-3.6.2.exe";
 const MAX_INSTALLER_BYTES: u64 = 250 * 1024 * 1024;
 const DARK_THEME_NAME: &str = "Stepoff Dark.qss";
 const DARK_THEME: &str = include_str!("../assets/stepoff-dark.qss");
-const RUNTIMES: [(&str, &str); 5] = [
+/// A setup run stops at the first failure, so what ACRE2 needs goes first.
+const RUNTIMES: [(&str, &str); 6] = [
+    ("mfc140", "VC140 MFC runtime"),
     ("d3dcompiler_43", "D3D Compiler 43"),
     ("d3dx10_43", "Direct3D 10 helper"),
     ("d3dx11_43", "Direct3D 11 helper"),
@@ -56,160 +27,33 @@ const RUNTIMES: [(&str, &str); 5] = [
     ("xaudio29", "XAudio 2.9"),
 ];
 
+/// TeamSpeak only has to share Arma's prefix: ACRE2 and TFAR install their own
+/// plugin when Arma runs there.
 pub fn status() -> VoiceStatus {
-    let installation = crate::steam::discover_arma();
-    let game_directory = installation
-        .as_ref()
-        .map(|item| item.game_directory.clone());
-    let prefix_directory = installation
-        .as_ref()
-        .map(|item| item.prefix_directory.clone());
-    let prefix_initialized = prefix_directory
+    let prefix = crate::steam::discover_arma().map(|item| item.prefix_directory);
+    let prefix_initialized = prefix
         .as_ref()
         .is_some_and(|path| path.join("pfx/drive_c").is_dir());
-    let teamspeak_executable = prefix_directory
-        .as_ref()
-        .and_then(|path| teamspeak_exe(path));
-    let plugin_directory = teamspeak_executable
-        .as_ref()
-        .and_then(|path| path.parent())
-        .map(|path| path.join("plugins"));
-
-    let discovered = crate::sources::catalog().unwrap_or_default();
-    let cba_directory = find_catalog_mod(&discovered, "cba_a3").or_else(|| {
-        game_directory
-            .as_ref()
-            .and_then(|path| find_game_mod(path, "cba_a3"))
-    });
-    let radio_plugins: Vec<RadioPluginStatus> = RADIOS
-        .iter()
-        .map(|spec| {
-            let mod_directory = spec.mod_keys.iter().find_map(|key| {
-                find_catalog_mod(&discovered, key).or_else(|| {
-                    game_directory
-                        .as_ref()
-                        .and_then(|path| find_game_mod(path, key))
-                })
-            });
-            let plugin_source = mod_directory.as_ref().and_then(|directory| {
-                WalkDir::new(directory)
-                    .max_depth(8)
-                    .follow_links(false)
-                    .into_iter()
-                    .filter_map(Result::ok)
-                    .find(|entry| {
-                        entry.file_type().is_file()
-                            && matches_plugin(entry.path(), spec.plugin_names)
-                    })
-                    .map(walkdir::DirEntry::into_path)
-            });
-            let plugin_destination = match (&plugin_directory, &plugin_source) {
-                (Some(directory), Some(source)) => {
-                    source.file_name().map(|name| directory.join(name))
-                }
-                _ => None,
-            };
-            let plugin_installed = plugin_destination
-                .as_ref()
-                .is_some_and(|path| path.is_file());
-            RadioPluginStatus {
-                id: spec.id.into(),
-                label: spec.label.into(),
-                mod_directory: display(mod_directory),
-                plugin_source: display(plugin_source),
-                plugin_installed,
-                plugin_destination: display(plugin_destination),
-            }
-        })
-        .collect();
-    let detected_radios: Vec<&RadioPluginStatus> = radio_plugins
-        .iter()
-        .filter(|radio| radio.mod_directory.is_some())
-        .collect();
-    let radios_connected =
-        !detected_radios.is_empty() && detected_radios.iter().all(|radio| radio.plugin_installed);
-    let dark_theme_path = prefix_directory.as_deref().map(dark_theme_path);
-    let dark_theme_installed = dark_theme_path.as_ref().is_some_and(|path| path.is_file());
-    let protontricks_available = command_exists("protontricks");
-    let protontricks_launch_available = command_exists("protontricks-launch");
-    let pipewire_available = crate::process::host_command("wpctl")
-        .arg("status")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    let audio_input = pipewire_device("@DEFAULT_AUDIO_SOURCE@");
-    let audio_output = pipewire_device("@DEFAULT_AUDIO_SINK@");
-    let teamspeak_running = process_running("ts3client_win64.exe");
-    let runtime_components = runtime_status(prefix_directory.as_deref());
-
-    let mut notes = Vec::new();
-    if !prefix_initialized {
-        notes.push("Launch Arma 3 once to initialize its Proton prefix.".into());
-    }
-    if !protontricks_available || !protontricks_launch_available {
-        notes.push(
-            "Install protontricks: pacman -S protontricks (provides protontricks-launch).".into(),
-        );
-    }
-    if teamspeak_executable.is_none() {
-        notes.push("Install Windows TeamSpeak 3.6.2 for all users in Arma's prefix.".into());
-    }
-    if detected_radios.is_empty() {
-        notes
-            .push("No radio mod (ACRE2 or TFAR) was found in the configured addon sources.".into());
-    }
-    if cba_directory.is_none() {
-        notes.push("CBA_A3 was not found; ACRE2 and TFAR require it.".into());
-    }
-    for radio in &detected_radios {
-        if radio.plugin_source.is_some() && !radio.plugin_installed {
-            notes.push(format!(
-                "Launch Arma once with {} enabled; it installs its own TeamSpeak plugin.",
-                radio.label
-            ));
-        } else if radio.plugin_source.is_none() {
-            notes.push(format!(
-                "{} was found, but no 64-bit TeamSpeak plugin file exists inside its mod folder.",
-                radio.label
-            ));
-        }
-    }
-    if !pipewire_available {
-        notes.push("Install PipeWire audio: pacman -S wireplumber pipewire pipewire-pulse.".into());
-    }
-    let ready = prefix_initialized
-        && protontricks_launch_available
-        && pipewire_available
-        && plugin_directory.is_some()
-        && cba_directory.is_some()
-        && radios_connected;
-
+    let teamspeak_executable = prefix.as_deref().and_then(teamspeak_exe);
     VoiceStatus {
-        game_directory: display(game_directory),
-        prefix_directory: display(prefix_directory),
         prefix_initialized,
-        protontricks_available,
-        protontricks_launch_available,
-        pipewire_available,
-        audio_input,
-        audio_output,
+        protontricks_available: command_exists("protontricks"),
+        protontricks_launch_available: command_exists("protontricks-launch"),
+        pipewire_available: crate::process::host_command("wpctl")
+            .arg("status")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success()),
+        audio_input: pipewire_device("@DEFAULT_AUDIO_SOURCE@"),
+        audio_output: pipewire_device("@DEFAULT_AUDIO_SINK@"),
+        teamspeak_installed: teamspeak_executable.is_some(),
         teamspeak_executable: display(teamspeak_executable),
-        teamspeak_installed: plugin_directory.is_some(),
-        teamspeak_running,
-        plugin_directory: display(plugin_directory),
-        cba_directory: display(cba_directory),
-        radio_plugins,
-        dark_theme_installed,
-        dark_theme_path: display(dark_theme_path),
-        runtime_components,
-        ready,
-        notes,
+        teamspeak_running: process_running("ts3client_win64.exe"),
+        dark_theme_installed: prefix
+            .as_deref()
+            .is_some_and(|path| dark_theme_path(path).is_file()),
     }
-}
-
-pub fn teamspeak_running() -> bool {
-    process_running("ts3client_win64.exe")
 }
 
 pub async fn prepare_runtime() -> Result<RuntimeSetupResult, String> {
@@ -230,60 +74,6 @@ pub async fn prepare_runtime() -> Result<RuntimeSetupResult, String> {
         backup_archive: path_string(backup),
         log_file: path_string(log),
         components,
-        success,
-    })
-}
-
-pub async fn install_mfc140() -> Result<RuntimeSetupResult, String> {
-    let prefix = initialized_prefix()?;
-    let backup = tokio::task::spawn_blocking({
-        let prefix = prefix.clone();
-        move || backup_prefix(&prefix, "before-mfc140")
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let log = log_path("mfc140-repair.log")?;
-    let log_for_task = log.clone();
-    let component = tokio::task::spawn_blocking(move || {
-        let output = crate::process::host_command("protontricks")
-            .args(winetricks_args("mfc140"))
-            .output()
-            .map_err(|error| error.to_string())?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&log_for_task)
-            .map_err(|error| error.to_string())?;
-        file.write_all(&output.stdout)
-            .and_then(|_| file.write_all(&output.stderr))
-            .and_then(|_| file.sync_all())
-            .map_err(|error| error.to_string())?;
-        let detail = if output.status.success() {
-            "Repair installed successfully".into()
-        } else {
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("Repair failed; open the log for details")
-                .trim()
-                .to_owned()
-        };
-        Ok::<_, String>(RuntimeComponentResult {
-            id: "mfc140".into(),
-            label: "ACRE VC140 repair".into(),
-            success: output.status.success(),
-            detail,
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let success = component.success;
-    Ok(RuntimeSetupResult {
-        backup_archive: path_string(backup),
-        log_file: path_string(log),
-        components: vec![component],
         success,
     })
 }
@@ -340,12 +130,14 @@ fn winetricks_args(verb: &str) -> [&str; 3] {
     [APP_ID, "-q", verb]
 }
 
-pub async fn install_teamspeak() -> Result<InstallerLaunchResult, String> {
+/// Opens the installer and returns once it closes. Its last page can start
+/// TeamSpeak, which may keep the launch tool alive, so that ends the wait too.
+pub async fn install_teamspeak() -> Result<(), String> {
     let prefix = initialized_prefix()?;
     if !command_exists("protontricks-launch") {
         return Err("protontricks-launch is not available on PATH".into());
     }
-    let backup = tokio::task::spawn_blocking({
+    tokio::task::spawn_blocking({
         let prefix = prefix.clone();
         move || backup_prefix(&prefix, "before-teamspeak")
     })
@@ -359,7 +151,7 @@ pub async fn install_teamspeak() -> Result<InstallerLaunchResult, String> {
         .open(&log)
         .map_err(|error| error.to_string())?;
     let stderr = stdout.try_clone().map_err(|error| error.to_string())?;
-    let child = crate::process::host_command("protontricks-launch")
+    let mut child = crate::process::host_command("protontricks-launch")
         .args(["--appid", APP_ID])
         .arg(&installer)
         .stdin(Stdio::null())
@@ -367,11 +159,19 @@ pub async fn install_teamspeak() -> Result<InstallerLaunchResult, String> {
         .stderr(Stdio::from(stderr))
         .spawn()
         .map_err(|error| error.to_string())?;
-    Ok(InstallerLaunchResult {
-        process_id: child.id(),
-        backup_archive: path_string(backup),
-        installer: path_string(installer),
-        log_file: path_string(log),
+    while child
+        .try_wait()
+        .map_err(|error| error.to_string())?
+        .is_none()
+        && !process_running("ts3client_win64.exe")
+    {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    teamspeak_exe(&prefix).map(|_| ()).ok_or_else(|| {
+        format!(
+            "TeamSpeak isn't installed yet. Finish its installer or try again. Log: {}",
+            log.display()
+        )
     })
 }
 
@@ -440,20 +240,6 @@ pub fn remove_dark_theme() -> Result<PluginInstallResult, String> {
     })
 }
 
-fn runtime_status(prefix: Option<&Path>) -> Vec<VoiceRuntimeComponent> {
-    let installed = prefix
-        .and_then(|path| fs::read_to_string(path.join("pfx/winetricks.log")).ok())
-        .unwrap_or_default();
-    RUNTIMES
-        .into_iter()
-        .map(|(id, label)| VoiceRuntimeComponent {
-            id: id.into(),
-            label: label.into(),
-            installed: installed.lines().any(|line| line.trim() == id),
-        })
-        .collect()
-}
-
 fn initialized_prefix() -> Result<PathBuf, String> {
     crate::steam::discover_arma()
         .map(|item| item.prefix_directory)
@@ -475,39 +261,6 @@ fn dark_theme_path(prefix: &Path) -> PathBuf {
     prefix
         .join("pfx/drive_c/users/steamuser/AppData/Roaming/TS3Client/styles")
         .join(DARK_THEME_NAME)
-}
-
-fn find_catalog_mod(addons: &[crate::sources::DiscoveredAddon], needle: &str) -> Option<PathBuf> {
-    addons
-        .iter()
-        .find(|addon| {
-            format!("{} {}", addon.name, addon.folder)
-                .to_ascii_lowercase()
-                .contains(needle)
-        })
-        .map(|addon| PathBuf::from(&addon.path))
-}
-
-fn find_game_mod(game: &Path, needle: &str) -> Option<PathBuf> {
-    fs::read_dir(game)
-        .ok()?
-        .filter_map(Result::ok)
-        .find(|entry| {
-            entry.path().is_dir()
-                && entry
-                    .file_name()
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .contains(needle)
-        })
-        .map(|entry| entry.path())
-}
-
-fn matches_plugin(path: &Path, names: &[&str]) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_ascii_lowercase)
-        .is_some_and(|name| names.contains(&name.as_str()))
 }
 
 fn process_running(needle: &str) -> bool {
@@ -617,8 +370,6 @@ fn valid_pe_installer(path: &Path) -> bool {
             .is_ok_and(|metadata| metadata.len() > 1024 * 1024)
 }
 
-/// Reported by the Troubleshooting tab's audio check; the Voice tab no longer
-/// shows this, since the user already knows which devices they use.
 fn pipewire_device(target: &str) -> Option<String> {
     let output = crate::process::host_command("wpctl")
         .args(["inspect", target])

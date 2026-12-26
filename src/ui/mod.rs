@@ -29,7 +29,7 @@ use crate::{
 use kit::{Font, rect};
 
 #[cfg(target_os = "linux")]
-const EXTERNAL_APPS: &str = "TeamSpeak, radio setup and system checks";
+const EXTERNAL_APPS: &str = "TeamSpeak and system checks";
 #[cfg(not(target_os = "linux"))]
 const EXTERNAL_APPS: &str = "Apps started together with Arma 3";
 

@@ -67,31 +67,6 @@ fn legacy_config_and_proton_launch() {
         let voice = stepoff::voice::status();
         assert!(voice.teamspeak_installed);
         assert_eq!(voice.teamspeak_executable.as_deref(), voice_client.to_str());
-        let acre = installation.game_directory.join("@acre2");
-        fs::create_dir(&acre).unwrap();
-        fs::write(acre.join("acre2_win64.dll"), "").unwrap();
-        let radio = stepoff::voice::status()
-            .radio_plugins
-            .into_iter()
-            .find(|radio| radio.id == "acre2")
-            .unwrap();
-        assert!(radio.mod_directory.is_some());
-        assert!(!radio.plugin_installed);
-
-        // The radio mod installs its own plugin when Arma runs with it.
-        let plugins = voice_client.parent().unwrap().join("plugins");
-        fs::create_dir_all(&plugins).unwrap();
-        fs::write(plugins.join("acre2_win64.dll"), "").unwrap();
-        let radio = stepoff::voice::status()
-            .radio_plugins
-            .into_iter()
-            .find(|radio| radio.id == "acre2")
-            .unwrap();
-        assert!(radio.plugin_installed);
-        assert_eq!(
-            radio.plugin_destination.as_deref(),
-            plugins.join("acre2_win64.dll").to_str()
-        );
         let mut selection = launch_selection::load().unwrap();
         selection.selected_server_id = None;
         launch_selection::save(selection).unwrap();

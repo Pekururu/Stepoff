@@ -1,4 +1,4 @@
-//! Radio setup and system checks on Linux, clicked through with stand-ins for
+//! TeamSpeak setup and system checks on Linux, clicked through with stand-ins for
 //! Steam, Proton and protontricks. Nothing is downloaded and no real prefix
 //! is touched.
 #![cfg(target_os = "linux")]
@@ -20,7 +20,7 @@ fn script(path: &Path, body: &str) {
 }
 
 #[test]
-fn radio_setup_and_system_checks() {
+fn teamspeak_setup_and_system_checks() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let config = common::isolate(home);
@@ -33,8 +33,7 @@ fn radio_setup_and_system_checks() {
         &home.join("Downloads"),
         &home.join(".cache/stepoff"),
         &compat.join("pfx/drive_c"),
-        &game.join("@CBA_A3"),
-        &game.join("@acre2/plugin"),
+        &game,
         &config.join("armasync"),
     ] {
         fs::create_dir_all(folder).unwrap();
@@ -45,7 +44,6 @@ fn radio_setup_and_system_checks() {
     )
     .unwrap();
     symlink("/bin/sleep", game.join("arma3_x64.exe")).unwrap();
-    fs::write(game.join("@acre2/plugin/acre2_win64.dll"), "").unwrap();
     // A cached installer, so the app has no reason to download one.
     let mut installer = b"MZ".to_vec();
     installer.resize(2 * 1024 * 1024, 0);
@@ -74,7 +72,7 @@ fn radio_setup_and_system_checks() {
     script(
         &tools.join("protontricks-launch"),
         &format!(
-            "echo '-password=fixture-secret'\nmkdir -p '{0}/plugins'\ntouch '{0}/ts3client_win64.exe'",
+            "echo '-password=fixture-secret'\nmkdir -p '{0}'\ntouch '{0}/ts3client_win64.exe'",
             client.display()
         ),
     );
@@ -86,48 +84,32 @@ fn radio_setup_and_system_checks() {
     fs::write(&broken, "").unwrap();
     let mut harness = common::start();
     click(&mut harness, "External Apps");
-    wait_for(&mut harness, "Radio mod and CBA_A3: done");
-    wait_for(&mut harness, "Prepare Proton prefix: not done");
-    shot(&mut harness, "linux-radio-start");
+    wait_for(&mut harness, "TeamSpeak 3: Not installed");
+    wait_for(&mut harness, "Arma 3: Game executable found");
+    wait_for(&mut harness, "Launch tool: Installed");
+    shot(&mut harness, "linux-start");
+
+    // The page moves on by itself once the installer closes.
+    click(&mut harness, "Install TeamSpeak");
+    shot(&mut harness, "linux-confirm");
+    click(&mut harness, "Continue");
+    wait_for(&mut harness, "Start TeamSpeak");
+    wait_for(&mut harness, "TeamSpeak 3: Installed");
+    let backups = fs::read_dir(compat.parent().unwrap().join(".stepoff-backups"));
+    assert_eq!(backups.unwrap().count(), 1, "no restore point");
+    assert!(!prefix.join("winetricks.log").exists());
 
     // A failing tool leaves its message and log on screen.
-    click(&mut harness, "Prepare Prefix");
-    shot(&mut harness, "linux-confirm");
+    click(&mut harness, "Run Repair");
     click(&mut harness, "Continue");
     wait_for(&mut harness, "Open Log");
     shot(&mut harness, "linux-failure");
-    assert!(!prefix.join("winetricks.log").exists());
-
     fs::remove_file(&broken).unwrap();
-    click(&mut harness, "Prepare Prefix");
+    click(&mut harness, "Run Repair");
     click(&mut harness, "Continue");
-    wait_for(&mut harness, "Prepare Proton prefix: done");
+    wait_for(&mut harness, "Prefix is ready. A restore point was saved.");
     let verbs = fs::read_to_string(prefix.join("winetricks.log")).unwrap();
-    assert_eq!(verbs.lines().count(), 5, "{verbs}");
-    let backups = || {
-        fs::read_dir(compat.parent().unwrap().join(".stepoff-backups"))
-            .unwrap()
-            .count()
-    };
-    assert!(
-        backups() >= 1,
-        "no restore point before changing the prefix"
-    );
-
-    click(&mut harness, "Open Installer");
-    click(&mut harness, "Continue");
-    wait_for(
-        &mut harness,
-        "Installer opened. Check again when it is done.",
-    );
-    click(&mut harness, "Check Again");
-    wait_for(&mut harness, "Install TeamSpeak 3.6.2: done");
-
-    // The radio mod puts its plugin there when Arma runs with it.
-    fs::write(client.join("plugins/acre2_win64.dll"), "").unwrap();
-    settle(&mut harness);
-    click(&mut harness, "Check Again");
-    wait_for(&mut harness, "One-time TeamSpeak settings: done");
+    assert_eq!(verbs.lines().count(), 6, "{verbs}");
 
     click(&mut harness, "Dark TeamSpeak skin");
     let skin =
@@ -139,12 +121,7 @@ fn radio_setup_and_system_checks() {
         }
     }
     assert!(skin.is_file());
-    shot(&mut harness, "linux-radio-done");
-
-    click(&mut harness, "System Checks");
-    wait_for(&mut harness, "Arma 3: Game executable found");
-    wait_for(&mut harness, "Launch tool: Installed");
-    shot(&mut harness, "linux-checks");
+    shot(&mut harness, "linux-done");
 
     click(&mut harness, "Support Bundle");
     let mut bundle = None;

@@ -1,12 +1,11 @@
-//! External Apps on Linux: TeamSpeak and radio setup inside Arma's Proton
-//! prefix, and checks of everything the launcher needs from the system.
+//! External Apps on Linux: TeamSpeak inside Arma's Proton prefix, and checks of everything the launcher needs from the system.
 
 use std::path::Path;
 
-use eframe::egui::{Align, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
+use eframe::egui::{Align, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 
 use super::{
-    App, Screen,
+    App,
     addons::{empty, panes},
     dialogs::{Confirm, Dialog},
     kit::{self, Font, rect},
@@ -19,7 +18,6 @@ use crate::{
 
 #[derive(Default)]
 pub(super) struct State {
-    show_checks: bool,
     snapshot: Option<Snapshot>,
     /// What is running now; one job at a time, as they share the prefix.
     busy: Option<&'static str>,
@@ -52,7 +50,6 @@ pub(super) struct Event {
 /// Changes to the Proton prefix. Each makes a restore point first.
 #[derive(Clone, Copy)]
 pub(super) enum Change {
-    Prepare,
     TeamSpeak,
     Repair,
 }
@@ -60,97 +57,16 @@ pub(super) enum Change {
 impl Change {
     pub(super) fn question(self) -> (&'static str, &'static str) {
         match self {
-            Self::Prepare => (
-                "Prepare the Proton prefix?",
-                "Installs the Windows files TeamSpeak and ACRE2 need. A restore point is made first. This takes a few minutes.",
-            ),
             Self::TeamSpeak => (
                 "Install TeamSpeak 3.6.2?",
                 "Makes a restore point, then downloads and opens the official installer inside Arma's prefix.",
             ),
             Self::Repair => (
-                "Run the ACRE2 repair?",
-                "Installs the VC140 MFC runtime. Only needed when ACRE2 reports it missing. A restore point is made first.",
+                "Repair the Windows runtimes?",
+                "Installs VC140, Direct3D and audio files into Arma's prefix. A restore point is made first. This takes a few minutes.",
             ),
         }
     }
-}
-
-struct Step {
-    title: &'static str,
-    done: bool,
-    summary: String,
-    help: &'static str,
-}
-
-fn steps(voice: &VoiceStatus) -> [Step; 4] {
-    let radios = voice
-        .radio_plugins
-        .iter()
-        .filter(|radio| radio.mod_directory.is_some())
-        .map(|radio| radio.label.as_str())
-        .collect::<Vec<_>>();
-    let prefix = voice.prefix_initialized && voice.runtime_components.iter().all(|c| c.installed);
-    let mods = !radios.is_empty() && voice.cba_directory.is_some();
-    let pick = |done: bool, yes: String, no: &str| if done { yes } else { no.to_owned() };
-    [
-        Step {
-            title: "Prepare Proton prefix",
-            done: prefix,
-            summary: pick(
-                prefix,
-                "Windows files are in place".into(),
-                "Windows files TeamSpeak needs",
-            ),
-            help: if !voice.prefix_initialized {
-                "Start Arma 3 once from Steam and quit at the main menu, so Proton creates its prefix. Then check again."
-            } else if !voice.protontricks_available || !voice.protontricks_launch_available {
-                "Install protontricks from your distribution first. The Flatpak version isn't enough, because protontricks-launch is needed too."
-            } else {
-                "Installs the Windows files TeamSpeak and ACRE2 need inside Arma's prefix, after making a restore point. This takes a few minutes."
-            },
-        },
-        Step {
-            title: "Radio mod and CBA_A3",
-            done: mods,
-            summary: pick(
-                mods,
-                format!("{} and CBA_A3 found", radios.join(" and ")),
-                "ACRE2 or TFAR, plus CBA_A3, in your addon folders",
-            ),
-            help: match (radios.is_empty(), voice.cba_directory.is_none()) {
-                (true, true) => {
-                    "No radio mod (ACRE2 or TFAR) and no CBA_A3 found. Add the folder that holds them, or sync your unit's repository."
-                }
-                (true, false) => {
-                    "No radio mod found. Add the folder that holds ACRE2 or TFAR, or sync your unit's repository."
-                }
-                _ => {
-                    "CBA_A3 was not found, and the radio mods need it. Add the folder that holds it, or sync your unit's repository."
-                }
-            },
-        },
-        Step {
-            title: "Install TeamSpeak 3.6.2",
-            done: voice.teamspeak_installed,
-            summary: pick(
-                voice.teamspeak_installed,
-                "Installed in Arma's prefix".into(),
-                "The official Windows installer",
-            ),
-            help: "Opens the official Windows installer inside Arma's prefix. Choose \"Install for all users\" and keep the default folder, then check again.",
-        },
-        Step {
-            title: "One-time TeamSpeak settings",
-            done: voice.ready,
-            summary: pick(
-                voice.ready,
-                "Radio plugin connected".into(),
-                "Gamepad hotkeys off, radio plugin on, check your microphone",
-            ),
-            help: "Start Arma once with the radio mod on; it installs its own TeamSpeak plugin. In TeamSpeak, turn off Gamepad and Joystick Hotkey Support, turn on the radio plugin, and check your microphone and speakers.",
-        },
-    ]
 }
 
 /// Packages that explain a failed check, shown with it instead of on their own.
@@ -281,16 +197,13 @@ impl App {
 
     pub(super) fn linux_change(&mut self, change: Change) {
         match change {
-            Change::Prepare => self.linux_job("Preparing the Proton prefix", || {
+            Change::Repair => self.linux_job("Installing Windows runtimes", || {
                 Some(setup_result(block_on(voice::prepare_runtime())))
             }),
-            Change::Repair => self.linux_job("Installing the VC140 runtime", || {
-                Some(setup_result(block_on(voice::install_mfc140())))
-            }),
-            Change::TeamSpeak => self.linux_job("Fetching the TeamSpeak installer", || {
+            Change::TeamSpeak => self.linux_job("Installing TeamSpeak", || {
                 Some(
                     block_on(voice::install_teamspeak())
-                        .map(|_| "Installer opened. Check again when it is done.".into())
+                        .map(|_| "TeamSpeak is installed".into())
                         .map_err(Failure::from),
                 )
             }),
@@ -310,8 +223,6 @@ impl App {
     pub(super) fn linux_summary(&self) -> String {
         match &self.linux.snapshot {
             Some(snapshot) => {
-                let steps = steps(&snapshot.voice);
-                let done = steps.iter().filter(|step| step.done).count();
                 let state = match (
                     snapshot.voice.teamspeak_installed,
                     snapshot.voice.teamspeak_running,
@@ -320,7 +231,7 @@ impl App {
                     (true, false) => "off",
                     (false, false) => "not installed",
                 };
-                format!("Radio setup: {done} of 4 done  ·  TeamSpeak {state}")
+                format!("TeamSpeak {state}")
             }
             None => "Checking your system".into(),
         }
@@ -331,29 +242,10 @@ impl App {
             self.linux_job("Checking your system", || None);
         }
         let (top, shift) = (body.top(), body.right() - 1260.0);
-        let checks = self.linux.show_checks;
-        if kit::tab(
-            ui,
-            rect(20.0, top, 150.0, 36.0),
-            "TeamSpeak & Radio",
-            None,
-            !checks,
-        ) {
-            self.linux.show_checks = false;
-        }
-        if kit::tab(
-            ui,
-            rect(170.0, top, 130.0, 36.0),
-            "System Checks",
-            None,
-            checks,
-        ) {
-            self.linux.show_checks = true;
-        }
         let idle = self.linux.busy.is_none();
         if let Some(busy) = self.linux.busy {
-            kit::caption(ui, rect(320.0, top, 300.0, 36.0), busy, Align::Min);
-            kit::progress(ui, rect(320.0, top + 30.0, 220.0, 3.0), None);
+            kit::caption(ui, rect(20.0, top, 300.0, 36.0), busy, Align::Min);
+            kit::progress(ui, rect(20.0, top + 30.0, 220.0, 3.0), None);
         }
         if kit::button("Check Again")
             .icon("refresh")
@@ -375,158 +267,105 @@ impl App {
             );
             return;
         };
-        if checks {
-            if kit::button("Support Bundle")
-                .enabled(idle)
-                .show(ui, rect(996.0 + shift, top, 130.0, 36.0))
-                .on_hover_text("Saves checks, logs and settings to Downloads, without passwords")
+        if kit::button("Support Bundle")
+            .enabled(idle)
+            .show(ui, rect(996.0 + shift, top, 130.0, 36.0))
+            .on_hover_text("Saves checks, logs and settings to Downloads, without passwords")
+            .clicked()
+        {
+            self.linux_job("Collecting the support bundle", || {
+                Some(
+                    diagnostics::collect_support_bundle()
+                        .map(|bundle| format!("Saved {}", bundle.archive))
+                        .map_err(Failure::from),
+                )
+            });
+        }
+        let panel = rect(area.left(), area.top(), area.width(), 148.0);
+        self.teamspeak_panel(ui, panel, &snapshot.voice);
+        self.checks_view(
+            ui,
+            Rect::from_min_max(pos2(area.left(), panel.bottom() + 16.0), area.max),
+            &snapshot,
+        );
+        self.linux.snapshot = Some(snapshot);
+    }
+
+    fn teamspeak_panel(&mut self, ui: &mut Ui, area: Rect, voice: &VoiceStatus) {
+        kit::fill(ui, area, kit::SURFACE);
+        let idle = self.linux.busy.is_none();
+        let installed = voice.teamspeak_installed;
+        let can_run = voice.prefix_initialized && voice.protontricks_launch_available;
+        let (left, y) = (area.left() + 20.0, area.top());
+        let width = area.width() - 40.0;
+        kit::heading(ui, rect(left, y + 4.0, 200.0, 40.0), "TEAMSPEAK 3");
+        let help = if !voice.prefix_initialized {
+            "Start Arma 3 once from Steam and quit at the main menu, so Proton creates its prefix. Then check again."
+        } else if !voice.protontricks_launch_available {
+            "Install protontricks from your distribution first. The Flatpak version isn't enough, because protontricks-launch is needed too."
+        } else if installed {
+            "Start it from here, so it shares Arma's prefix. ACRE2 and TFAR add their own plugin when Arma runs. In TeamSpeak, turn off Gamepad and Joystick Hotkey Support."
+        } else {
+            "Installs into Arma's prefix, where ACRE2 and TFAR add their own plugin. Choose \"Install for all users\" and keep the default folder."
+        };
+        kit::paragraph(
+            ui,
+            rect(left, y + 44.0, width - 330.0, 34.0),
+            help,
+            kit::SECONDARY,
+        );
+        let button = kit::inset_right(
+            rect(area.left(), y + 12.0, area.width(), 36.0),
+            20.0,
+            160.0,
+            36.0,
+        );
+        if !installed {
+            if kit::button("Install TeamSpeak")
+                .primary()
+                .enabled(idle && can_run)
+                .show(ui, button)
                 .clicked()
             {
-                self.linux_job("Collecting the support bundle", || {
-                    Some(
-                        diagnostics::collect_support_bundle()
-                            .map(|bundle| format!("Saved {}", bundle.archive))
-                            .map_err(Failure::from),
-                    )
-                });
+                self.ask(Change::TeamSpeak);
             }
-            self.checks_view(ui, area, &snapshot);
         } else {
-            let installed = snapshot.voice.teamspeak_installed;
-            if kit::button("Start TeamSpeak")
-                .icon("external-link")
-                .enabled(idle && installed && !snapshot.voice.teamspeak_running)
-                .show(ui, rect(976.0 + shift, top, 150.0, 36.0))
+            let label = if voice.teamspeak_running {
+                "TeamSpeak Running"
+            } else {
+                "Start TeamSpeak"
+            };
+            if kit::button(label)
+                .primary()
+                .enabled(idle && can_run && !voice.teamspeak_running)
+                .show(ui, button)
                 .clicked()
             {
                 self.start_teamspeak();
             }
-            self.radio_view(ui, area, &snapshot.voice);
-        }
-        self.linux.snapshot = Some(snapshot);
-    }
-
-    fn radio_view(&mut self, ui: &mut Ui, area: Rect, voice: &VoiceStatus) {
-        let bottom = Rect::from_min_max(pos2(area.left(), area.bottom() - 186.0), area.max);
-        let top = Rect::from_min_max(area.min, pos2(area.right(), bottom.top() - 16.0));
-        kit::fill(ui, top, kit::SURFACE);
-        kit::fill(ui, bottom, kit::SURFACE);
-
-        let header = rect(top.left(), top.top(), top.width(), 38.0);
-        kit::column(
-            ui,
-            kit::inset(header, 66.0, 200.0, 38.0),
-            "STEP",
-            Align::Min,
-        );
-        kit::column(
-            ui,
-            kit::inset_right(header, 190.0, 100.0, 38.0),
-            "STATUS",
-            Align::Center,
-        );
-        kit::column(
-            ui,
-            kit::inset_right(header, 20.0, 120.0, 38.0),
-            "ACTION",
-            Align::Max,
-        );
-        let steps = steps(voice);
-        let current = steps.iter().position(|step| !step.done);
-        let idle = self.linux.busy.is_none();
-        let list = Rect::from_min_max(pos2(top.left(), header.bottom()), top.max);
-        kit::scroll(ui, list, "radio-steps", |ui| {
-            for (index, step) in steps.iter().enumerate() {
-                let active = current == Some(index);
-                let (row, response) = kit::row(ui, 76.0, Sense::hover());
-                response.widget_info(|| {
-                    let state = if step.done { "done" } else { "not done" };
-                    WidgetInfo::labeled(WidgetType::Label, true, format!("{}: {state}", step.title))
-                });
-                kit::row_background(ui, row, active, active, false);
-                let mark = kit::inset(row, 28.0, 16.0, 16.0);
-                if step.done {
-                    kit::icon(ui, mark, "check", kit::ACCENT);
-                } else {
-                    let color = if active { kit::ACCENT } else { kit::MUTED };
-                    kit::dot(ui, mark.center(), 7.0, color);
-                }
-                let width = row.width() - 400.0;
-                kit::text(
+            if kit::button("Reinstall")
+                .enabled(idle && can_run && !voice.teamspeak_running)
+                .show(
                     ui,
-                    rect(row.left() + 66.0, row.top() + 16.0, width, 20.0),
-                    step.title,
-                    Font::Semi.id(13.0),
-                    if active || step.done {
-                        kit::TEXT
-                    } else {
-                        kit::SECONDARY
-                    },
-                    Align::Min,
-                );
-                kit::text(
-                    ui,
-                    rect(row.left() + 66.0, row.top() + 38.0, width, 18.0),
-                    &step.summary,
-                    Font::Regular.id(11.5),
-                    kit::MUTED,
-                    Align::Min,
-                );
-                let (state, color) = match (step.done, active) {
-                    (true, _) => ("DONE", kit::SECONDARY),
-                    (_, true) => ("NEXT", kit::ACCENT),
-                    _ => ("WAITING", kit::MUTED),
-                };
-                kit::pill(ui, kit::inset_right(row, 190.0, 100.0, 24.0), state, color);
-
-                let prefix = voice.prefix_initialized && voice.protontricks_launch_available;
-                let (label, enabled) = match index {
-                    0 if !step.done => ("Prepare Prefix", prefix && voice.protontricks_available),
-                    1 if !step.done => ("Addon Folders", true),
-                    2 if step.done => ("Reinstall", prefix),
-                    2 => ("Open Installer", prefix),
-                    _ => continue,
-                };
-                let button = kit::button(label).enabled(enabled && (idle || index == 1));
-                let button = if active { button.primary() } else { button };
-                if button
-                    .show(ui, kit::inset_right(row, 20.0, 132.0, 32.0))
-                    .clicked()
-                {
-                    match index {
-                        0 => self.ask(Change::Prepare),
-                        1 => self.screen = Screen::AddonOptions,
-                        _ => self.ask(Change::TeamSpeak),
-                    }
-                }
+                    button
+                        .translate(vec2(-116.0, 0.0))
+                        .with_max_x(button.left() - 8.0),
+                )
+                .clicked()
+            {
+                self.ask(Change::TeamSpeak);
             }
-        });
+        }
+        self.failure_row(ui, rect(left, y + 80.0, width, 28.0));
 
-        let (left, y) = (bottom.left() + 20.0, bottom.top());
-        let width = bottom.width() - 40.0;
-        let (title, help) = match current {
-            Some(index) => (
-                format!("NEXT: {}", steps[index].title.to_uppercase()),
-                steps[index].help,
-            ),
-            None => (
-                "READY FOR GAME DAY".into(),
-                "Start TeamSpeak from here, not from your desktop: the radio plugin only works with the copy inside Arma's prefix.",
-            ),
-        };
-        kit::heading(ui, rect(left, y + 4.0, width, 40.0), &title);
-        kit::paragraph(ui, rect(left, y + 46.0, width, 40.0), help, kit::SECONDARY);
-        self.failure_row(ui, rect(left, y + 92.0, width, 30.0));
-
-        let skin = rect(left, y + 143.0, 16.0, 16.0);
         let on = voice.dark_theme_installed;
         if kit::checkbox(
             ui,
-            skin,
+            rect(left, y + 118.0, 16.0, 16.0),
             "skin",
             "Dark TeamSpeak skin",
             on,
-            idle && voice.teamspeak_installed,
+            idle && installed,
         ) {
             self.linux_job("Changing the TeamSpeak skin", move || {
                 let result = if on {
@@ -542,8 +381,8 @@ impl App {
         }
         kit::text(
             ui,
-            rect(left + 26.0, y + 141.0, width - 26.0, 20.0),
-            "Stepoff Dark skin for TeamSpeak (optional, changes colors only)",
+            rect(left + 26.0, y + 116.0, width - 26.0, 20.0),
+            "Stepoff Dark skin (optional, changes colors only)",
             Font::Medium.id(12.0),
             kit::SECONDARY,
             Align::Min,
@@ -715,7 +554,7 @@ impl App {
         kit::text(
             ui,
             rect(foot.left(), foot.top() + 4.0, foot.width() - 120.0, 18.0),
-            "ACRE2 MFC/VC140 repair",
+            "Windows runtime repair",
             Font::Medium.id(12.0),
             kit::TEXT,
             Align::Min,
@@ -723,7 +562,7 @@ impl App {
         kit::text(
             ui,
             rect(foot.left(), foot.top() + 22.0, foot.width() - 120.0, 16.0),
-            "Only when ACRE2 shows an extension error",
+            "Only when TeamSpeak or ACRE2 shows an error",
             Font::Regular.id(11.0),
             kit::MUTED,
             Align::Min,

@@ -20,7 +20,8 @@ interface follows `stepoff.figcraft`.
 Launching and voice setup come from
 [Armasync-Linux](https://github.com/Pekururu/Armasync-Linux). Arma and TeamSpeak
 start through `protontricks-launch` in Arma's own Proton prefix. **External
-Apps** holds the TeamSpeak and radio setup, system checks, logs and repairs.
+Apps** installs TeamSpeak into that prefix and starts it there; ACRE2 and TFAR
+add their own plugin when Arma runs. It also has system checks and logs.
 
 You need Steam with Arma 3 (run once), `protontricks` (not the Flatpak),
 PipeWire with WirePlumber, and `tar` with `zstd` for restore points, which are
