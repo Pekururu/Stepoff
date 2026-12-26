@@ -1,6 +1,12 @@
 //! Shared by the UI tests. `STEPOFF_SHOTS` names a folder for screenshots.
 
-use std::{path::Path, time::Duration};
+// Each test binary uses its own part of this.
+#![allow(dead_code)]
+
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
@@ -11,6 +17,7 @@ pub fn isolate(home: &Path) -> std::path::PathBuf {
     let config = home.join("config");
     // SAFETY: each UI test binary holds one test, so no other thread exists.
     unsafe {
+        std::env::set_var("HOME", home);
         std::env::set_var("USERPROFILE", home);
         std::env::set_var("LOCALAPPDATA", &config);
         std::env::set_var("XDG_CONFIG_HOME", &config);
@@ -48,5 +55,16 @@ pub fn shot(harness: &mut Harness<App>, name: &str) {
         image
             .save(Path::new(&folder).join(format!("{name}.png")))
             .unwrap();
+    }
+}
+
+pub fn wait_for(harness: &mut Harness<'static, App>, label: &str) {
+    let start = Instant::now();
+    while harness.query_by_label(label).is_none() {
+        if start.elapsed().as_secs() >= 15 {
+            shot(harness, "timeout");
+            panic!("never saw {label}");
+        }
+        settle(harness);
     }
 }

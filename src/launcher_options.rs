@@ -19,8 +19,6 @@ pub struct SavedServer {
 #[serde(default, rename_all = "camelCase")]
 pub struct LauncherSettings {
     pub profile: Option<String>,
-    #[cfg(target_os = "linux")]
-    pub launch_through_steam: bool,
     pub no_launcher: bool,
     pub no_splash: bool,
     pub skip_intro: bool,
@@ -55,8 +53,6 @@ impl Default for LauncherSettings {
     fn default() -> Self {
         Self {
             profile: None,
-            #[cfg(target_os = "linux")]
-            launch_through_steam: false,
             no_launcher: true,
             no_splash: true,
             skip_intro: true,
@@ -178,7 +174,7 @@ fn build_view(settings: LauncherSettings) -> Result<LauncherOptionsView, String>
         profiles,
     };
     let arguments = arguments(&settings);
-    let command_preview = format_command(environment.executable.as_deref(), &arguments, &settings);
+    let command_preview = format_command(environment.executable.as_deref(), &arguments);
     Ok(LauncherOptionsView {
         settings,
         environment,
@@ -187,28 +183,17 @@ fn build_view(settings: LauncherSettings) -> Result<LauncherOptionsView, String>
     })
 }
 
-pub(crate) fn format_command(
-    executable: Option<&str>,
-    arguments: &[String],
-    settings: &LauncherSettings,
-) -> String {
+pub(crate) fn format_command(executable: Option<&str>, arguments: &[String]) -> String {
     let executable = executable.unwrap_or("<arma3_x64.exe>");
     #[cfg(windows)]
-    let command_prefix = {
-        let _ = settings;
-        vec!["&".into(), shell_preview(executable)]
-    };
+    let command_prefix = vec!["&".into(), shell_preview(executable)];
     #[cfg(target_os = "linux")]
-    let command_prefix = if settings.launch_through_steam {
-        vec!["steam".into(), "-applaunch".into(), "107410".into()]
-    } else {
-        vec![
-            "protontricks-launch".into(),
-            "--appid".into(),
-            "107410".into(),
-            shell_preview(executable),
-        ]
-    };
+    let command_prefix = vec![
+        "protontricks-launch".into(),
+        "--appid".into(),
+        "107410".into(),
+        shell_preview(executable),
+    ];
     command_prefix
         .into_iter()
         .chain(arguments.iter().map(|argument| shell_preview(argument)))

@@ -46,8 +46,8 @@ const TS_VERSION: &str = "3.6.2";
 const TS_URL: &str =
     "https://files.teamspeak-services.com/releases/client/3.6.2/TeamSpeak3-Client-win64-3.6.2.exe";
 const MAX_INSTALLER_BYTES: u64 = 250 * 1024 * 1024;
-const DARK_THEME_NAME: &str = "Armasync Dark.qss";
-const DARK_THEME: &str = include_str!("../assets/armasync-dark.qss");
+const DARK_THEME_NAME: &str = "Stepoff Dark.qss";
+const DARK_THEME: &str = include_str!("../assets/stepoff-dark.qss");
 const RUNTIMES: [(&str, &str); 5] = [
     ("d3dcompiler_43", "D3D Compiler 43"),
     ("d3dx10_43", "Direct3D 10 helper"),
@@ -70,20 +70,10 @@ pub fn status() -> VoiceStatus {
     let teamspeak_executable = prefix_directory
         .as_ref()
         .and_then(|path| teamspeak_exe(path));
-    let install_plugins = teamspeak_executable
-        .as_deref()
-        .and_then(Path::parent)
-        .map(|path| path.join("plugins"));
-    let user_plugins = teamspeak_executable.as_ref().and_then(|_| {
-        prefix_directory.as_ref().map(|prefix| {
-            prefix.join("pfx/drive_c/users/steamuser/AppData/Roaming/TS3Client/plugins")
-        })
-    });
-    let plugin_directory = user_plugins
+    let plugin_directory = teamspeak_executable
         .as_ref()
-        .filter(|directory| directory.is_dir())
-        .or(install_plugins.as_ref())
-        .cloned();
+        .and_then(|path| path.parent())
+        .map(|path| path.join("plugins"));
 
     let discovered = crate::sources::catalog().unwrap_or_default();
     let cba_directory = find_catalog_mod(&discovered, "cba_a3").or_else(|| {
@@ -113,25 +103,15 @@ pub fn status() -> VoiceStatus {
                     })
                     .map(walkdir::DirEntry::into_path)
             });
-            let installed_plugin =
-                user_plugins
-                    .iter()
-                    .chain(install_plugins.iter())
-                    .find_map(|directory| {
-                        spec.plugin_names
-                            .iter()
-                            .filter(|name| name.ends_with(".dll"))
-                            .map(|name| directory.join(name))
-                            .find(|path| path.is_file())
-                    });
-            let plugin_installed = installed_plugin.is_some();
-            let plugin_destination = installed_plugin.or_else(|| {
-                let name = spec
-                    .plugin_names
-                    .iter()
-                    .find(|name| name.ends_with(".dll"))?;
-                Some(plugin_directory.as_ref()?.join(name))
-            });
+            let plugin_destination = match (&plugin_directory, &plugin_source) {
+                (Some(directory), Some(source)) => {
+                    source.file_name().map(|name| directory.join(name))
+                }
+                _ => None,
+            };
+            let plugin_installed = plugin_destination
+                .as_ref()
+                .is_some_and(|path| path.is_file());
             RadioPluginStatus {
                 id: spec.id.into(),
                 label: spec.label.into(),
@@ -315,7 +295,7 @@ fn install_runtimes(log_path: &Path) -> Result<Vec<RuntimeComponentResult>, Stri
         .write(true)
         .open(log_path)
         .map_err(|error| error.to_string())?;
-    writeln!(log, "Armasync voice runtime setup — {}", timestamp()?)
+    writeln!(log, "Stepoff voice runtime setup — {}", timestamp()?)
         .map_err(|error| error.to_string())?;
     let mut results = Vec::new();
     for (id, label) in RUNTIMES {
@@ -450,7 +430,7 @@ pub fn remove_dark_theme() -> Result<PluginInstallResult, String> {
     let prefix = initialized_prefix()?;
     let destination = dark_theme_path(&prefix);
     if !destination.is_file() {
-        return Err("Armasync Dark is not installed".into());
+        return Err("Stepoff Dark is not installed".into());
     }
     let backup = destination.with_extension(format!("qss.removed-{}", timestamp()?));
     fs::rename(&destination, &backup).map_err(|error| error.to_string())?;
@@ -562,7 +542,7 @@ fn backup_prefix(prefix: &Path, label: &str) -> Result<PathBuf, String> {
     let compatdata = prefix
         .parent()
         .ok_or_else(|| "invalid prefix location".to_owned())?;
-    let root = compatdata.join(".armasync-backups");
+    let root = compatdata.join(".stepoff-backups");
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let archive = root.join(format!("107410-pfx-{label}-{}.tar.zst", timestamp()?));
     let status = crate::process::host_command("tar")

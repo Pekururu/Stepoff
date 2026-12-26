@@ -33,6 +33,11 @@ fn legacy_config_and_proton_launch() {
                 .any(|source| source.id == "custom-fixture" && !source.enabled)
         );
         let preview = launcher_options::view().unwrap();
+        assert!(
+            preview
+                .command_preview
+                .starts_with("protontricks-launch --appid 107410 ")
+        );
         assert_eq!(preview.settings.servers[0].address, "example.invalid");
         let installation = game_launch::ready().unwrap();
         assert!(installation.game_directory.ends_with("Arma 3"));
@@ -47,37 +52,12 @@ fn legacy_config_and_proton_launch() {
             })
             .collect();
         let launch = game_launch::launch(
-            addons.clone(),
-            selection.selected_server_id.clone(),
-            selection.player_profile.clone(),
-        )
-        .unwrap();
-        assert!(Path::new(&launch.log_file).is_file());
-
-        let home = std::env::var_os("HOME").unwrap();
-        let steam = Path::new(&home).join("bin/steam");
-        fs::remove_file(&steam).unwrap();
-        fs::write(
-            &steam,
-            concat!(
-                "#!/bin/sh\n",
-                "printf '%s\\n' \"$@\" > \"$ARMASYNC_STEAM_ARGUMENTS\"\n",
-                "(/bin/sleep 1; exec \"$PWD/arma3_x64.exe\" 2) &\n",
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&steam, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut settings = preview.settings;
-        settings.launch_through_steam = true;
-        let view = launcher_options::save(settings).unwrap();
-        assert!(view.command_preview.starts_with("steam -applaunch 107410 "));
-        let steam_launch = game_launch::launch(
             addons,
             selection.selected_server_id,
             selection.player_profile,
         )
         .unwrap();
-        assert_ne!(steam_launch.process_id, launch.process_id);
+        assert!(Path::new(&launch.log_file).is_file());
 
         let voice_client = installation
             .prefix_directory
@@ -98,11 +78,10 @@ fn legacy_config_and_proton_launch() {
         assert!(radio.mod_directory.is_some());
         assert!(!radio.plugin_installed);
 
-        let user_plugins = installation
-            .prefix_directory
-            .join("pfx/drive_c/users/steamuser/AppData/Roaming/TS3Client/plugins");
-        fs::create_dir_all(&user_plugins).unwrap();
-        fs::write(user_plugins.join("acre2_win64.dll"), "").unwrap();
+        // The radio mod installs its own plugin when Arma runs with it.
+        let plugins = voice_client.parent().unwrap().join("plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(plugins.join("acre2_win64.dll"), "").unwrap();
         let radio = stepoff::voice::status()
             .radio_plugins
             .into_iter()
@@ -111,7 +90,7 @@ fn legacy_config_and_proton_launch() {
         assert!(radio.plugin_installed);
         assert_eq!(
             radio.plugin_destination.as_deref(),
-            user_plugins.join("acre2_win64.dll").to_str()
+            plugins.join("acre2_win64.dll").to_str()
         );
         let mut selection = launch_selection::load().unwrap();
         selection.selected_server_id = None;
@@ -191,7 +170,6 @@ fn legacy_config_and_proton_launch() {
     .unwrap();
 
     let capture = home.join("arguments");
-    let steam_capture = home.join("steam-arguments");
     let shim = tools.join("protontricks-launch");
     fs::write(
         &shim,
@@ -209,7 +187,6 @@ fn legacy_config_and_proton_launch() {
         .env("PATH", &tools)
         .env("STEPOFF_LAUNCH_FIXTURE", "1")
         .env("ARMASYNC_FIXTURE_ARGUMENTS", &capture)
-        .env("ARMASYNC_STEAM_ARGUMENTS", &steam_capture)
         .output();
     let _ = steam_process.kill();
     steam_process.wait().unwrap();
@@ -232,21 +209,6 @@ fn legacy_config_and_proton_launch() {
             "--appid",
             "107410",
             executable.to_str().unwrap(),
-            "-noLauncher",
-            "-noSplash",
-            "-skipIntro",
-            "-name=Test Pilot",
-            "-connect=example.invalid",
-            "-port=2302",
-            &mod_argument,
-        ]
-    );
-    let output = fs::read_to_string(steam_capture).unwrap();
-    assert_eq!(
-        output.lines().collect::<Vec<_>>(),
-        [
-            "-applaunch",
-            "107410",
             "-noLauncher",
             "-noSplash",
             "-skipIntro",

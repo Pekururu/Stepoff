@@ -45,13 +45,7 @@ pub fn report() -> DiagnosticReport {
             .map(|item| display(&item.prefix_directory))
             .unwrap_or_default(),
     ));
-    let launch_tool =
-        if crate::launcher_options::load().is_ok_and(|settings| settings.launch_through_steam) {
-            "steam"
-        } else {
-            "protontricks-launch"
-        };
-    checks.push(command_check(launch_tool, "Selected launch tool"));
+    checks.push(command_check("protontricks-launch", "Launch tool"));
     checks.push(vulkan_check());
     checks.push(simple_check(
         "audio",
@@ -112,7 +106,6 @@ pub fn report() -> DiagnosticReport {
     if let Some(item) = installation.as_ref() {
         checks.push(space_check(&item.game_directory));
     }
-    checks.push(graphics_workaround_check());
 
     DiagnosticReport {
         paths: paths(installation.as_ref()),
@@ -295,6 +288,7 @@ fn backups(installation: Option<&crate::steam::ArmaInstallation>) -> Vec<PrefixB
     };
     let mut result = Vec::new();
     for directory in [
+        parent.join(".stepoff-backups"),
         parent.join(".armasync-backups"),
         parent.join(".lowtac-linux-backups"),
     ] {
@@ -443,25 +437,6 @@ fn vulkan_drivers(manifests: &[String]) -> Vec<&'static str> {
         }
     }
     drivers
-}
-
-fn graphics_workaround_check() -> DiagnosticCheck {
-    let nvidia = Path::new("/proc/driver/nvidia/version").is_file();
-    DiagnosticCheck {
-        id: "display".into(),
-        label: "Launcher display".into(),
-        status: DiagnosticStatus::Pass,
-        summary: if nvidia {
-            "NVIDIA workaround active".into()
-        } else {
-            "Native rendering".into()
-        },
-        detail: if nvidia {
-            "WebKit DMA-BUF import is disabled to avoid the recorded Wayland protocol error.".into()
-        } else {
-            "No NVIDIA-specific WebKit workaround is required.".into()
-        },
-    }
 }
 
 fn space_check(path: &Path) -> DiagnosticCheck {

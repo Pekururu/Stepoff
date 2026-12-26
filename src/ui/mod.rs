@@ -2,6 +2,8 @@ mod addons;
 mod dialogs;
 mod kit;
 mod launcher;
+#[cfg(target_os = "linux")]
+mod linux;
 mod online;
 mod options;
 mod repositories;
@@ -25,6 +27,11 @@ use crate::{
     sources::{self, AddonSource, DiscoveredAddon},
 };
 use kit::{Font, rect};
+
+#[cfg(target_os = "linux")]
+const EXTERNAL_APPS: &str = "TeamSpeak, radio setup and system checks";
+#[cfg(not(target_os = "linux"))]
+const EXTERNAL_APPS: &str = "Apps started together with Arma 3";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -72,7 +79,7 @@ impl Screen {
             "External Apps",
             106.0,
             "external-link",
-            "Apps started together with Arma 3",
+            EXTERNAL_APPS,
         ),
         (
             Self::Repositories,
@@ -111,6 +118,8 @@ enum Event {
     Launched(Result<(), String>),
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
+    #[cfg(target_os = "linux")]
+    Linux(linux::Event),
 }
 
 #[derive(Clone)]
@@ -163,6 +172,8 @@ pub struct App {
     addon_options: options::State,
     online: online::State,
     repositories: repositories::State,
+    #[cfg(target_os = "linux")]
+    linux: linux::State,
     dialog: Option<dialogs::Dialog>,
     palette: Option<dialogs::Palette>,
     launch: Option<dialogs::Launch>,
@@ -225,6 +236,8 @@ impl App {
             addon_options: Default::default(),
             online: Default::default(),
             repositories: repositories::State::new(saved_repositories),
+            #[cfg(target_os = "linux")]
+            linux: Default::default(),
             dialog: None,
             palette: None,
             launch: None,
@@ -419,6 +432,8 @@ impl App {
                 }
                 Event::Folder(_, None) => {}
                 Event::Repository(event) => self.repository_event(event),
+                #[cfg(target_os = "linux")]
+                Event::Linux(event) => self.linux_event(event),
             }
         }
     }
@@ -431,9 +446,9 @@ impl App {
         });
     }
 
-    fn open_folder(&mut self, path: &Path) {
-        if !path.is_dir() {
-            self.report(Err(format!("Folder is unavailable: {}", path.display())));
+    fn open_path(&mut self, path: &Path) {
+        if !path.exists() {
+            self.report(Err(format!("Not found: {}", path.display())));
             return;
         }
         #[cfg(windows)]
@@ -759,12 +774,12 @@ impl App {
             .clicked()
             && let Some(game) = game
         {
-            self.open_folder(&game);
+            self.open_path(&game);
         }
         if ui.button("Open settings folder").clicked()
             && let Ok(path) = crate::persistence::config_path("")
         {
-            self.open_folder(&path);
+            self.open_path(&path);
         }
         if ui.button("Rescan addons").clicked() {
             self.scan();
@@ -933,6 +948,9 @@ impl App {
                 "Online: {}",
                 kit::count(self.options.settings.servers.len(), "favorite server")
             ),
+            #[cfg(target_os = "linux")]
+            Screen::ExternalApps => self.linux_summary(),
+            #[cfg(not(target_os = "linux"))]
             Screen::ExternalApps => "External apps: none configured".into(),
             Screen::Repositories => self.repository_summary(),
         }

@@ -250,7 +250,7 @@ impl App {
         }
         response.context_menu(|ui| {
             if ui.button("Open folder").clicked() {
-                self.open_folder(Path::new(&source.path));
+                self.open_path(Path::new(&source.path));
             }
         });
     }

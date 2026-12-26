@@ -63,6 +63,8 @@ pub(super) enum Confirm {
     Server(String),
     Repository(String),
     Source(String),
+    #[cfg(target_os = "linux")]
+    Linux(super::linux::Change),
 }
 
 #[derive(Default)]
@@ -433,19 +435,27 @@ impl App {
                     self.source_name(id)
                 ),
             ),
+            #[cfg(target_os = "linux")]
+            Confirm::Linux(change) => {
+                let (title, body) = change.question();
+                (title, body.to_owned())
+            }
+        };
+        let accept = match &confirm {
+            #[cfg(target_os = "linux")]
+            Confirm::Linux(_) => "Continue",
+            _ => "Remove",
         };
         let mut answer = Answer::Open;
-        let closed = kit::modal(ctx, "confirm", vec2(440.0, 160.0), |ui, area| {
+        let closed = kit::modal(ctx, "confirm", vec2(440.0, 176.0), |ui, area| {
             let y = title_row(ui, area, title);
-            kit::text(
+            kit::paragraph(
                 ui,
-                rect(area.left() + 24.0, y - 8.0, area.width() - 48.0, 24.0),
+                rect(area.left() + 24.0, y - 4.0, area.width() - 48.0, 48.0),
                 &body,
-                Font::Regular.id(12.0),
                 kit::SECONDARY,
-                Align::Min,
             );
-            answer = buttons(ui, area, "Remove", true, None);
+            answer = buttons(ui, area, accept, true, None);
         });
         if matches!(answer, Answer::Accept) {
             match confirm {
@@ -468,6 +478,8 @@ impl App {
                 }
                 Confirm::Repository(id) => self.remove_repository(&id),
                 Confirm::Source(id) => self.change_sources(sources::remove(&id)),
+                #[cfg(target_os = "linux")]
+                Confirm::Linux(change) => self.linux_change(change),
             }
             return None;
         }
@@ -815,7 +827,7 @@ impl App {
             {
                 close = true;
                 match crate::game_launch::log_directory() {
-                    Ok(path) => self.open_folder(&path),
+                    Ok(path) => self.open_path(&path),
                     Err(error) => self.report(Err(error)),
                 }
             }

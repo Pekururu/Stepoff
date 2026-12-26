@@ -1,0 +1,50 @@
+name: Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      STEPOFF_SHOTS: ${{ github.workspace }}/shots
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install a software renderer and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0 xvfb imagemagick zstd
+          mkdir -p "$STEPOFF_SHOTS"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+      - name: Open the real window
+        run: |
+          cargo build --locked
+          export HOME="$(mktemp -d)"
+          xvfb-run -s "-screen 0 1400x900x24" sh -c '
+            target/debug/stepoff & app=$!
+            sleep 6
+            import -window root "$STEPOFF_SHOTS/window.png"
+            kill -0 $app && kill $app'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots
+          retention-days: 7

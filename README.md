@@ -2,7 +2,7 @@
 
 Arma 3 launcher and arma3sync client for Windows and Linux, in Rust and egui.
 The backend comes from [Armasync](https://github.com/Pekururu/armasync); the
-interface follows `armalaunch.figcraft`.
+interface follows `stepoff.figcraft`.
 
     cargo run --release
     cargo test

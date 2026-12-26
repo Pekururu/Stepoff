@@ -59,10 +59,10 @@ pub fn import_armasync() -> Result<Option<PathBuf>, String> {
     let candidates = [base.join("armasync-egui")];
     #[cfg(not(windows))]
     let candidates = {
-        let mut candidates = vec![base.join("armasync-egui"), base.join("armasync")];
+        let mut candidates = vec![base.join("armasync"), base.join("armasync-egui")];
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            candidates.push(home.join(".config/armasync-egui"));
             candidates.push(home.join(".config/armasync"));
+            candidates.push(home.join(".config/armasync-egui"));
         }
         candidates
     };

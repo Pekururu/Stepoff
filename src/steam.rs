@@ -103,6 +103,46 @@ fn capture_value(contents: &str, key: &str) -> Option<String> {
         .map(|capture| capture[1].to_owned())
 }
 
+#[cfg(windows)]
+fn windows_steam_roots() -> Vec<PathBuf> {
+    use std::{os::windows::process::CommandExt, process::Command};
+
+    let registry = Command::new("reg.exe")
+        .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .find_map(|line| {
+                    line.split_once("REG_SZ")
+                        .map(|(_, path)| PathBuf::from(path.trim()))
+                })
+        });
+    let mut roots = Vec::new();
+    for path in registry.into_iter().chain(
+        ["ProgramFiles(x86)", "ProgramFiles"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|path| PathBuf::from(path).join("Steam")),
+    ) {
+        if path.is_absolute() && path.is_dir() && !roots.contains(&path) {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
+#[cfg(windows)]
+pub fn windows_steam_executable() -> Option<PathBuf> {
+    windows_steam_roots()
+        .into_iter()
+        .map(|root| root.join("steam.exe"))
+        .find(|path| path.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,44 +195,4 @@ mod tests {
             .replace("GE-Proton11-7-x86_64", "");
         assert_eq!(compatibility_tool(&unset), None);
     }
-}
-
-#[cfg(windows)]
-fn windows_steam_roots() -> Vec<PathBuf> {
-    use std::{os::windows::process::CommandExt, process::Command};
-
-    let registry = Command::new("reg.exe")
-        .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .find_map(|line| {
-                    line.split_once("REG_SZ")
-                        .map(|(_, path)| PathBuf::from(path.trim()))
-                })
-        });
-    let mut roots = Vec::new();
-    for path in registry.into_iter().chain(
-        ["ProgramFiles(x86)", "ProgramFiles"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .map(|path| PathBuf::from(path).join("Steam")),
-    ) {
-        if path.is_absolute() && path.is_dir() && !roots.contains(&path) {
-            roots.push(path);
-        }
-    }
-    roots
-}
-
-#[cfg(windows)]
-pub fn windows_steam_executable() -> Option<PathBuf> {
-    windows_steam_roots()
-        .into_iter()
-        .map(|root| root.join("steam.exe"))
-        .find(|path| path.is_file())
 }

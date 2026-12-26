@@ -41,8 +41,6 @@ const BEHAVIOR: &[Flag] = &[
     ("Auto-check repos on startup", "", |s| {
         &mut s.check_repositories_on_start
     }),
-    #[cfg(target_os = "linux")]
-    ("Launch through Steam", "", |s| &mut s.launch_through_steam),
 ];
 
 impl App {

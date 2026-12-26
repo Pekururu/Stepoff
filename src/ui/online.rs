@@ -252,7 +252,8 @@ impl App {
         });
     }
 
-    /// Layout only: Armasync's backend cannot start companion apps yet.
+    #[cfg(not(target_os = "linux"))]
+    /// Layout only: the backend cannot start companion apps yet.
     pub(super) fn external_apps_screen(&mut self, ui: &mut Ui, body: Rect) {
         let (top, shift) = (body.top(), body.right() - 1260.0);
         kit::tab(ui, rect(20.0, top, 118.0, 36.0), "All Apps (0)", None, true);

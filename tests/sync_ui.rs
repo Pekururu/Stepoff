@@ -7,10 +7,9 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    time::Instant,
 };
 
-use common::{click, settle, shot};
+use common::{click, settle, shot, wait_for};
 use egui_kittest::kittest::Queryable;
 
 /// Accepts connections until the test process ends.
@@ -129,16 +128,6 @@ fn repository_is_added_checked_and_downloaded() {
     });
 
     let mut harness = common::start();
-    let wait_for = |harness: &mut egui_kittest::Harness<_>, label: &str| {
-        let start = Instant::now();
-        while harness.query_by_label(label).is_none() {
-            if start.elapsed().as_secs() >= 8 {
-                shot(harness, "timeout");
-                panic!("never saw {label}");
-            }
-            settle(harness);
-        }
-    };
     click(&mut harness, "Repositories");
     click(&mut harness, "Add Repo");
     for (label, value) in [

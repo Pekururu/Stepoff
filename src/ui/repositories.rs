@@ -788,7 +788,7 @@ impl App {
             });
         });
         if ui.button("Open folder").clicked() {
-            self.open_folder(Path::new(&saved.destination));
+            self.open_path(Path::new(&saved.destination));
         }
         ui.separator();
         if ui

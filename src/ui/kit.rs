@@ -1,4 +1,4 @@
-//! Design tokens and painted components from `armalaunch.figcraft`.
+//! Design tokens and painted components from `stepoff.figcraft`.
 //! Screens place these at explicit rects, matching the design's pixel grid.
 
 use eframe::egui::{
@@ -241,6 +241,19 @@ pub fn dot(ui: &Ui, center: egui::Pos2, diameter: f32, color: Color32) {
 /// Returns the painted width.
 pub fn text(ui: &Ui, rect: Rect, value: &str, font: FontId, color: Color32, align: Align) -> f32 {
     tracked(ui, rect, value, font, color, align, 0.0)
+}
+
+/// Wrapped text from the top of `rect`; keep `rect` tall enough for it.
+pub fn paragraph(ui: &Ui, rect: Rect, value: &str, color: Color32) {
+    let galley = ui.fonts(|fonts| {
+        fonts.layout(
+            value.to_owned(),
+            Font::Regular.id(12.0),
+            color,
+            rect.width(),
+        )
+    });
+    ui.painter().galley(rect.min, galley, color);
 }
 
 pub fn tracked(

@@ -9,12 +9,6 @@ use std::time::Duration;
 use crate::model::{LaunchAddonInput, LaunchAddonKind, ProcessLaunchResult};
 
 pub fn ready() -> Result<crate::steam::ArmaInstallation, String> {
-    ready_for(&crate::launcher_options::load()?)
-}
-
-fn ready_for(
-    settings: &crate::launcher_options::LauncherSettings,
-) -> Result<crate::steam::ArmaInstallation, String> {
     let installation =
         crate::steam::discover_arma().ok_or_else(|| "Arma 3 was not found".to_owned())?;
     if !installation.game_directory.join("arma3_x64.exe").is_file() {
@@ -25,16 +19,9 @@ fn ready_for(
         return Err("Launch Arma once before using the launcher".into());
     }
     #[cfg(target_os = "linux")]
-    if settings.launch_through_steam && !command_exists("steam") {
-        return Err("Steam is not available on PATH".into());
-    }
-    #[cfg(target_os = "linux")]
-    if !settings.launch_through_steam && !command_exists("protontricks-launch") {
+    if !command_exists("protontricks-launch") {
         return Err("protontricks-launch is not installed".into());
     }
-    #[cfg(windows)]
-    let _ = settings;
-
     Ok(installation)
 }
 
@@ -44,7 +31,7 @@ pub fn launch(
     player_profile: Option<String>,
 ) -> Result<ProcessLaunchResult, String> {
     let settings = crate::launcher_options::load()?;
-    let installation = ready_for(&settings)?;
+    let installation = ready()?;
     let executable = installation.game_directory.join("arma3_x64.exe");
 
     let allowed_mods: HashSet<PathBuf> = crate::sources::catalog()
@@ -106,22 +93,20 @@ pub fn launch(
         .open(&log)
         .map_err(|error| error.to_string())?;
     let stderr = stdout.try_clone().map_err(|error| error.to_string())?;
+    // Proton as Steam sets it up for Arma, without Steam's launch options.
     #[cfg(target_os = "linux")]
-    let mut command = if settings.launch_through_steam {
-        let mut command = crate::process::host_command("steam");
-        command.args(["-applaunch", "107410"]);
-        command
-    } else {
+    let mut command = {
         let mut command = crate::process::host_command("protontricks-launch");
         command.args(["--appid", "107410"]).arg(&executable);
         command
     };
     #[cfg(windows)]
-    let mut command = std::process::Command::new(&executable);
-    #[cfg(target_os = "linux")]
-    let previous_processes = processes_named("arma3_x64.exe");
+    let mut command = {
+        let mut command = std::process::Command::new(&executable);
+        command.env("SteamAppId", "107410");
+        command
+    };
     let mut child = command
-        .env("SteamAppId", "107410")
         .args(arguments)
         .current_dir(&installation.game_directory)
         .stdin(Stdio::null())
@@ -129,52 +114,14 @@ pub fn launch(
         .stderr(Stdio::from(stderr))
         .spawn()
         .map_err(|error| error.to_string())?;
-    #[cfg(target_os = "linux")]
-    let process_id = {
-        let start = std::time::Instant::now();
-        loop {
-            if let Some(pid) = processes_named("arma3_x64.exe")
-                .difference(&previous_processes)
-                .next()
-            {
-                break *pid;
-            }
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())?
-                && !(settings.launch_through_steam && status.success())
-            {
-                let launcher = if settings.launch_through_steam {
-                    "Steam"
-                } else {
-                    "Proton"
-                };
-                return Err(format!(
-                    "Arma did not start. {launcher} exited with {status}. See {}",
-                    log.display()
-                ));
-            }
-            if start.elapsed() >= Duration::from_secs(30) {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Err(format!(
-                    "Arma did not start within 30 seconds. See {}",
-                    log.display()
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    };
-    #[cfg(windows)]
-    let process_id = {
-        std::thread::sleep(Duration::from_millis(1500));
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            return Err(format!(
-                "Arma exited during startup with {status}. See {}",
-                log.display()
-            ));
-        }
-        child.id()
-    };
+    std::thread::sleep(Duration::from_millis(1500));
+    if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+        return Err(format!(
+            "Arma exited during startup with {status}. See {}",
+            log.display()
+        ));
+    }
+    let process_id = child.id();
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -257,7 +204,6 @@ pub fn command_preview(
     Ok(crate::launcher_options::format_command(
         view.environment.executable.as_deref(),
         &args,
-        &view.settings,
     ))
 }
 
@@ -278,7 +224,7 @@ fn launch_mod_path(path: &std::path::Path) -> String {
 
 #[cfg(target_os = "linux")]
 fn ensure_steam_running() -> Result<(), String> {
-    if !processes_named("steam").is_empty() {
+    if process_running("steam") {
         return Ok(());
     }
     crate::process::host_command("steam")
@@ -290,28 +236,33 @@ fn ensure_steam_running() -> Result<(), String> {
         .map_err(|error| format!("could not start Steam: {error}"))?;
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(500));
-        if !processes_named("steam").is_empty() {
+        if process_running("steam") {
             return Ok(());
         }
     }
     Err("Steam did not become ready within 10 seconds".into())
 }
 #[cfg(target_os = "linux")]
-fn processes_named(name: &str) -> HashSet<u32> {
+fn process_running(name: &str) -> bool {
     fs::read_dir("/proc")
         .ok()
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse().ok()?;
-            let comm = fs::read(entry.path().join("comm")).ok()?;
-            String::from_utf8_lossy(&comm)
-                .trim()
-                .eq_ignore_ascii_case(name)
-                .then_some(pid)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+                && fs::read(entry.path().join("comm"))
+                    .ok()
+                    .is_some_and(|data| {
+                        String::from_utf8_lossy(&data)
+                            .trim()
+                            .eq_ignore_ascii_case(name)
+                    })
         })
-        .collect()
 }
 #[cfg(target_os = "linux")]
 fn command_exists(name: &str) -> bool {
