@@ -1,3 +1,3 @@
-Access denied: Stepoff now names the file or folder and what helps.
-Read-only mods: Updates replace them instead of failing.
-Addon groups: You can delete the last one too.
+Clear reason when Windows blocks a download: See which file or folder it is and what you can do.
+Read-only mod files no longer stop an update: They used to fail with "Access is denied".
+You can delete your last addon group: Right-click it and choose Delete.
