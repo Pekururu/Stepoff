@@ -1,3 +1,3 @@
-Faster syncing: The download speed is shown while it runs.
-Launcher profiles: Switch groups, server and options together.
-Server status: See ping, players and mission before joining.
+Stepoff updates: New versions install from the button at the bottom.
+Mod folders: Addons show in the folders your unit uses.
+Load order: Drag addons up or down in Addon Options.

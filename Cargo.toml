@@ -1,6 +1,6 @@
 [package]
 name = "stepoff"
-version = "0.1.0"
+version = "0.2.0"
 description = "A native Arma 3 launcher and addon manager"
 authors = ["Stepoff contributors"]
 license = "GPL-3.0-only"
