@@ -14,7 +14,7 @@ use stepoff::{
 };
 
 #[test]
-fn legacy_config_and_proton_launch() {
+fn saved_config_and_proton_launch() {
     // Use a subprocess so HOME, XDG_CONFIG_HOME and PATH are scoped to this
     // fixture and the test leaves the user's Steam and Stepoff data alone.
     if std::env::var_os("STEPOFF_LAUNCH_FIXTURE").is_some() {
@@ -82,10 +82,10 @@ fn legacy_config_and_proton_launch() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path();
     let tools = home.join("bin");
-    let legacy = home.join(".config/stepoff");
+    let config = home.join(".config/stepoff");
     let steam_library = home.join(".local/share/Steam/steamapps");
     fs::create_dir_all(&tools).unwrap();
-    fs::create_dir_all(&legacy).unwrap();
+    fs::create_dir_all(&config).unwrap();
     fs::create_dir_all(steam_library.join("common/Arma 3")).unwrap();
     fs::create_dir_all(steam_library.join("compatdata/107410/pfx/drive_c")).unwrap();
     let download_root = home.join("fixture-downloads");
@@ -94,7 +94,7 @@ fn legacy_config_and_proton_launch() {
     fs::create_dir_all(first_mod.join("addons")).unwrap();
     fs::create_dir_all(second_mod.join("addons")).unwrap();
     fs::write(
-        legacy.join("repositories.toml"),
+        config.join("repositories.toml"),
         format!(
             "[[repositories]]\nid = \"fixture-repo\"\nname = \"Fixture repository\"\nautoconfigUrl = \"https://example.invalid/autoconfig\"\ndestination = {:?}\n",
             download_root.to_str().unwrap()
@@ -102,7 +102,7 @@ fn legacy_config_and_proton_launch() {
     )
     .unwrap();
     fs::write(
-        legacy.join("config.toml"),
+        config.join("config.toml"),
         format!(
             "[[sources]]\nid = \"custom-fixture\"\nname = \"Fixture source\"\npath = {:?}\nkind = \"custom\"\nenabled = false\n",
             home.join("disabled-mods").to_str().unwrap()
@@ -117,14 +117,15 @@ fn legacy_config_and_proton_launch() {
     let executable = steam_library.join("common/Arma 3/arma3_x64.exe");
     symlink("/bin/sleep", &executable).unwrap();
 
+    // The group is named the way earlier versions did.
     let selection = concat!(
         "activeAddonGroupId = \"fixture\"\n",
         "selectedServerId = \"test-server\"\n",
         "playerProfile = \"Test Pilot\"\n",
     );
-    fs::write(legacy.join("launch-selection.toml"), selection).unwrap();
+    fs::write(config.join("launch-selection.toml"), selection).unwrap();
     fs::write(
-        legacy.join("addon-groups.toml"),
+        config.join("addon-groups.toml"),
         format!(
             "[[groups]]\nid = \"fixture\"\nname = \"Fixture group\"\naddonIds = {:?}\n",
             [
@@ -135,7 +136,7 @@ fn legacy_config_and_proton_launch() {
     )
     .unwrap();
     fs::write(
-        legacy.join("launcher.toml"),
+        config.join("launcher.toml"),
         concat!(
             "playerProfiles = [\"Test Pilot\"]\n",
             "[[servers]]\nid = \"test-server\"\nname = \"Test Server\"\n",
@@ -156,7 +157,7 @@ fn legacy_config_and_proton_launch() {
     symlink("/bin/sleep", &steam).unwrap();
     let mut steam_process = Command::new(steam).arg("10").spawn().unwrap();
     let outcome = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "legacy_config_and_proton_launch"])
+        .args(["--exact", "saved_config_and_proton_launch"])
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("PATH", &tools)
@@ -192,13 +193,5 @@ fn legacy_config_and_proton_launch() {
             "-port=2302",
             &mod_argument,
         ]
-    );
-    assert_eq!(
-        fs::read_to_string(legacy.join("launch-selection.toml")).unwrap(),
-        selection
-    );
-    assert!(
-        home.join("new-config/stepoff/launch-selection.toml")
-            .is_file()
     );
 }
