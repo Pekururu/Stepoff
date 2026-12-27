@@ -117,7 +117,10 @@ impl App {
             Align::Min,
         );
 
-        let all_active = !self.groups.is_empty() && self.active_groups() == self.groups.len();
+        let all_active = self.groups.iter().all(|group| {
+            self.selection.is_active(group)
+                && self.selection.enabled_count(group) == group.addon_ids.len()
+        });
         let label = if all_active {
             "Select None"
         } else {
@@ -125,7 +128,7 @@ impl App {
         };
         if kit::button(label)
             .show(ui, rect(730.0 + shift, top, 96.0, 36.0))
-            .on_hover_text("Activate or deactivate every addon group")
+            .on_hover_text("Tick or untick every addon group")
             .clicked()
         {
             let mut selection = self.selection.clone();
@@ -696,7 +699,9 @@ impl App {
 
     fn group_row(&self, ui: &mut Ui, group: &AddonGroup, action: &mut Option<GroupAction>) {
         let open = self.addons.open_groups.contains(&group.id);
-        let active = self.selection.active_group_ids.contains(&group.id);
+        let active = self.selection.is_active(group);
+        let (ticked, total) = (self.selection.enabled_count(group), group.addon_ids.len());
+        let partial = active && ticked < total;
         let (row, response) = kit::row(ui, 39.0, Sense::click());
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, &group.name)
@@ -704,15 +709,20 @@ impl App {
         let dropping = response.dnd_hover_payload::<DraggedAddon>().is_some();
         kit::row_background(ui, row, active || dropping, active, response.hovered());
         folder_glyphs(ui, row, 14.0, 57.0, open);
+        let tick = kit::inset(row, 34.0, 15.0, 15.0);
         if kit::checkbox(
             ui,
-            kit::inset(row, 34.0, 15.0, 15.0),
+            tick,
             &group.id,
             &format!("Activate {}", group.name),
             active,
             true,
         ) {
-            *action = Some(GroupAction::Toggle(group.id.clone(), !active));
+            *action = Some(GroupAction::Toggle(group.id.clone(), !active || partial));
+        }
+        if partial {
+            kit::fill(ui, tick, kit::ACCENT);
+            kit::fill(ui, tick.shrink2(egui::vec2(3.5, 6.5)), kit::CANVAS);
         }
         kit::text(
             ui,
@@ -725,7 +735,10 @@ impl App {
             kit::TEXT,
             Align::Min,
         );
-        let addons = kit::count(group.addon_ids.len(), "addon");
+        let mut addons = kit::count(total, "addon");
+        if partial {
+            addons = format!("{ticked} of {addons}");
+        }
         kit::text(
             ui,
             kit::inset_right(row, 18.0, 184.0, 39.0),
@@ -843,7 +856,9 @@ impl App {
             }
             GroupAction::ToggleAddon(group, addon, enabled) => {
                 let mut selection = self.selection.clone();
-                selection.set_enabled(&group, &addon, enabled);
+                if let Some(group) = self.groups.iter().find(|item| item.id == group) {
+                    selection.set_enabled(group, &addon, enabled);
+                }
                 self.save_selection(selection);
             }
             GroupAction::Expand(group) => toggle(&mut self.addons.open_groups, &group),

@@ -25,23 +25,52 @@ pub struct LaunchSelection {
 }
 
 impl LaunchSelection {
+    /// Ticked addons of a group. A group that is off has none.
+    pub fn enabled_count(&self, group: &AddonGroup) -> usize {
+        group
+            .addon_ids
+            .iter()
+            .filter(|id| self.is_enabled(&group.id, id))
+            .count()
+    }
+
+    pub fn is_active(&self, group: &AddonGroup) -> bool {
+        self.active_group_ids.contains(&group.id)
+            && (group.addon_ids.is_empty() || self.enabled_count(group) > 0)
+    }
+
     pub fn is_enabled(&self, group: &str, addon: &str) -> bool {
-        !self
-            .disabled
-            .get(group)
-            .is_some_and(|ids| ids.iter().any(|id| id == addon))
+        self.active_group_ids.iter().any(|id| id == group)
+            && !self
+                .disabled
+                .get(group)
+                .is_some_and(|ids| ids.iter().any(|id| id == addon))
     }
 
-    pub fn set_enabled(&mut self, group: &str, addon: &str, enabled: bool) {
-        let ids = self.disabled.entry(group.to_owned()).or_default();
-        ids.retain(|id| id != addon);
-        if !enabled {
-            ids.push(addon.to_owned());
+    /// Ticking an addon in a group that is off turns on that addon alone;
+    /// unticking the last one turns the group off.
+    pub fn set_enabled(&mut self, group: &AddonGroup, addon: &str, enabled: bool) {
+        let unticked = group
+            .addon_ids
+            .iter()
+            .filter(|id| {
+                if *id == addon {
+                    !enabled
+                } else {
+                    !self.is_enabled(&group.id, id)
+                }
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        self.set_active(&group.id, unticked.len() < group.addon_ids.len());
+        if !unticked.is_empty() && unticked.len() < group.addon_ids.len() {
+            self.disabled.insert(group.id.clone(), unticked);
         }
-        self.disabled.retain(|_, ids| !ids.is_empty());
     }
 
+    /// Ticks or unticks a whole group.
     pub fn set_active(&mut self, group: &str, active: bool) {
+        self.disabled.remove(group);
         self.active_group_ids.retain(|id| id != group);
         if active {
             self.active_group_ids.push(group.to_owned());
@@ -52,10 +81,9 @@ impl LaunchSelection {
         self.dlcs.retain(|dlc| dlc != id);
         let mut in_group = false;
         for group in groups {
-            if self.active_group_ids.contains(&group.id) && group.addon_ids.iter().any(|a| a == id)
-            {
+            if self.is_active(group) && group.addon_ids.iter().any(|a| a == id) {
                 in_group = true;
-                self.set_enabled(&group.id, id, enabled);
+                self.set_enabled(group, id, enabled);
             }
         }
         if enabled && !in_group {
@@ -179,10 +207,10 @@ mod tests {
             selection.modline(&groups),
             ["path:rhs", "path:cba", "path:ace"]
         );
-        selection.set_enabled("b", "path:rhs", false);
+        selection.set_enabled(&groups[1], "path:rhs", false);
         assert_eq!(selection.modline(&groups), ["path:cba", "path:ace"]);
         selection.prioritize(&groups, 1, 0);
-        selection.set_enabled("b", "path:rhs", true);
+        selection.set_enabled(&groups[1], "path:rhs", true);
         // The unticked addon kept a priority entry, after the pinned ones.
         assert_eq!(
             selection.modline(&groups),
@@ -191,15 +219,39 @@ mod tests {
     }
 
     #[test]
+    fn group_and_addon_ticks_stay_in_step() {
+        let groups = [group("a", &["path:x", "path:y", "path:z"])];
+        let a = &groups[0];
+        let mut selection = LaunchSelection::default();
+        assert_eq!(selection.enabled_count(a), 0);
+        // One addon out of a group that is off.
+        selection.set_enabled(a, "path:y", true);
+        assert_eq!(selection.modline(&groups), ["path:y"]);
+        // Ticking the group takes everything, unticking it nothing.
+        selection.set_active("a", true);
+        assert_eq!(selection.enabled_count(a), 3);
+        selection.set_enabled(a, "path:x", false);
+        selection.set_active("a", false);
+        assert_eq!(selection.enabled_count(a), 0);
+        selection.set_active("a", true);
+        assert_eq!(selection.enabled_count(a), 3);
+        // Unticking the last addon turns the group off.
+        for id in &a.addon_ids {
+            selection.set_enabled(a, id, false);
+        }
+        assert_eq!(selection, LaunchSelection::default());
+    }
+
+    #[test]
     fn dlc_toggles_through_the_group_that_contains_it() {
-        let groups = [group("a", &["dlc:gm"])];
+        let groups = [group("a", &["dlc:gm", "path:x"])];
         let mut selection = LaunchSelection::default();
         selection.set_active("a", true);
         selection.set_dlc(&groups, "dlc:gm", false);
-        assert!(selection.modline(&groups).is_empty());
+        assert_eq!(selection.modline(&groups), ["path:x"]);
         selection.set_dlc(&groups, "dlc:gm", true);
         selection.set_dlc(&groups, "dlc:ws", true);
-        assert_eq!(selection.modline(&groups), ["dlc:ws", "dlc:gm"]);
+        assert_eq!(selection.modline(&groups), ["dlc:ws", "dlc:gm", "path:x"]);
         assert_eq!(selection.dlcs, ["dlc:ws"]);
     }
 
@@ -207,7 +259,8 @@ mod tests {
     fn selection_survives_toml() {
         let mut selection = LaunchSelection::default();
         selection.set_active("a", true);
-        selection.set_enabled("a", "path:x", false);
+        selection.set_enabled(&group("a", &["path:x", "path:y"]), "path:x", false);
+        assert!(!selection.disabled.is_empty());
         let text = toml::to_string_pretty(&selection).unwrap();
         assert_eq!(toml::from_str::<LaunchSelection>(&text).unwrap(), selection);
     }

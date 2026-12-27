@@ -244,7 +244,7 @@ impl App {
             config_error,
         };
         for group in &app.groups {
-            if app.selection.active_group_ids.contains(&group.id) {
+            if app.selection.is_active(group) {
                 app.addons.open_groups.insert(group.id.clone());
             }
         }
@@ -959,7 +959,7 @@ impl App {
     fn active_groups(&self) -> usize {
         self.groups
             .iter()
-            .filter(|group| self.selection.active_group_ids.contains(&group.id))
+            .filter(|group| self.selection.is_active(group))
             .count()
     }
 

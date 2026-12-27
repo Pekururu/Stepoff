@@ -465,7 +465,6 @@ impl App {
                     self.save_groups(groups);
                     let mut selection = self.selection.clone();
                     selection.set_active(&id, false);
-                    selection.disabled.remove(&id);
                     self.save_selection(selection);
                 }
                 Confirm::Server(id) => {

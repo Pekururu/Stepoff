@@ -79,6 +79,20 @@ fn imports_armasync_settings_and_edits_them() {
     assert_eq!(modline(), [&*ids[0], &*ids[1], &*ids[2]]);
     shot(&mut harness, "addons-two-groups");
 
+    // Group and addon ticks follow each other: dash, all, none, one.
+    click(&mut harness, "Activate LT_Gameplay");
+    assert_eq!(
+        modline(),
+        [&*ids[0], &*ids[1], "path:gone/@Removed", &*ids[2]]
+    );
+    click(&mut harness, "Activate LT_Gameplay");
+    assert_eq!(modline(), [&*ids[2]]);
+    shot(&mut harness, "addons-group-off");
+    click(&mut harness, "@ace in LT_Gameplay");
+    assert_eq!(modline(), [&*ids[1], &*ids[2]]);
+    click(&mut harness, "@CBA_A3 in LT_Gameplay");
+    assert_eq!(modline(), [&*ids[0], &*ids[1], &*ids[2]]);
+
     // Drag an addon that is in no group onto Test.
     let from = harness.get_by_label("@CUP_Units").rect().center();
     let to = harness.get_by_label("Test").rect().center();
