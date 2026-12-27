@@ -262,7 +262,20 @@ where
     F: Fn(SyncProgress) + Sync,
 {
     let worker_count = download_worker_count(entries.len());
-    let next_entry = AtomicUsize::new(0);
+    // Largest first. Half the workers start at the small end, so the many small
+    // files pass while the big ones fill the line.
+    let queue = Mutex::new(
+        entries
+            .iter()
+            .map(|entry| (*entry, 0_u32))
+            .collect::<std::collections::VecDeque<_>>(),
+    );
+    let queue = || queue.lock().unwrap_or_else(|error| error.into_inner());
+    let connected = AtomicUsize::new(0);
+    let https = match endpoint.protocol {
+        TransferProtocol::Ftp => None,
+        TransferProtocol::Https => Some(https_client()?),
+    };
     let completed_files = AtomicUsize::new(0);
     let downloaded_bytes = AtomicU64::new(0);
     let reused_bytes = AtomicU64::new(0);
@@ -279,88 +292,130 @@ where
         current_file: None,
     });
 
-    std::thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            workers.push(scope.spawn(|| {
-                let result = (|| {
-                    let mut ftp = match endpoint.protocol {
-                        TransferProtocol::Ftp => Some(connect_ftp(endpoint)?),
-                        TransferProtocol::Https => None,
-                    };
-                    let https = match endpoint.protocol {
-                        TransferProtocol::Ftp => None,
-                        TransferProtocol::Https => Some(https_client()?),
-                    };
-                    loop {
-                        control.checkpoint()?;
-                        if failed.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let index = next_entry.fetch_add(1, Ordering::AcqRel);
-                        let Some(entry) = entries.get(index).copied() else {
-                            break;
-                        };
-                        if let Some(client) = &https {
-                            download_entry_https(
-                                client,
-                                endpoint,
-                                entry,
-                                staging_root,
-                                total_bytes,
-                                entries.len(),
-                                control,
-                                &failed,
-                                &downloaded_bytes,
-                                &reused_bytes,
-                                &completed_files,
-                                &progress_gate,
-                                on_progress,
-                            )?;
-                        } else if let Some(ftp) = &mut ftp {
-                            download_entry(
-                                ftp,
-                                entry,
-                                staging_root,
-                                total_bytes,
-                                entries.len(),
-                                control,
-                                &failed,
-                                &downloaded_bytes,
-                                &completed_files,
-                                &progress_gate,
-                                on_progress,
-                            )?;
-                        }
+    let work = |small_first: bool| -> Result<(), RepositoryError> {
+        let mut ftp = None;
+        let mut refused = 0;
+        loop {
+            control.checkpoint()?;
+            if failed.load(Ordering::Acquire) {
+                break;
+            }
+            if https.is_none() && ftp.is_none() {
+                match connect_ftp(endpoint) {
+                    Ok(connection) => {
+                        connected.fetch_add(1, Ordering::AcqRel);
+                        ftp = Some(connection);
                     }
-                    if let Some(mut ftp) = ftp {
-                        let _ = ftp.quit();
+                    // Servers may limit connections; the others carry on.
+                    Err(_) if connected.load(Ordering::Acquire) > 0 => break,
+                    Err(error) => {
+                        refused += 1;
+                        if refused == MAX_ATTEMPTS {
+                            return Err(error);
+                        }
+                        wait_to_retry(refused, control, &failed)?;
+                        continue;
                     }
-                    Ok::<(), RepositoryError>(())
-                })();
-                if let Err(error) = result {
+                }
+                refused = 0;
+            }
+            let next = if small_first {
+                queue().pop_back()
+            } else {
+                queue().pop_front()
+            };
+            let Some((entry, attempts)) = next else {
+                break;
+            };
+            let result = if let Some(client) = &https {
+                download_entry_https(
+                    client,
+                    endpoint,
+                    entry,
+                    staging_root,
+                    total_bytes,
+                    entries.len(),
+                    control,
+                    &failed,
+                    &downloaded_bytes,
+                    &reused_bytes,
+                    &completed_files,
+                    &progress_gate,
+                    on_progress,
+                )
+            } else if let Some(ftp) = &mut ftp {
+                download_entry(
+                    ftp,
+                    entry,
+                    staging_root,
+                    total_bytes,
+                    entries.len(),
+                    control,
+                    &failed,
+                    &downloaded_bytes,
+                    &completed_files,
+                    &progress_gate,
+                    on_progress,
+                )
+            } else {
+                break;
+            };
+            if let Err(error) = result {
+                control.checkpoint()?;
+                let attempts = attempts + 1;
+                if matches!(
+                    error,
+                    RepositoryError::Cancelled | RepositoryError::Local(_)
+                ) || attempts == MAX_ATTEMPTS
+                {
+                    return Err(error);
+                }
+                // The connection is in an unknown state after a failure.
+                if ftp.take().is_some() {
+                    connected.fetch_sub(1, Ordering::AcqRel);
+                }
+                wait_to_retry(attempts, control, &failed)?;
+                queue().push_front((entry, attempts));
+            }
+        }
+        if let Some(mut ftp) = ftp {
+            connected.fetch_sub(1, Ordering::AcqRel);
+            let _ = ftp.quit();
+        }
+        Ok(())
+    };
+    // A file can return to the queue just after the last worker saw it empty.
+    while !failed.load(Ordering::Acquire) && !queue().is_empty() {
+        std::thread::scope(|scope| {
+            let workers = (0..worker_count)
+                .map(|index| {
+                    let (work, failure, failed) = (&work, &failure, &failed);
+                    scope.spawn(move || {
+                        if let Err(error) = work(index % 2 == 1) {
+                            if let Ok(mut first) = failure.lock()
+                                && first.is_none()
+                            {
+                                *first = Some(error);
+                            }
+                            failed.store(true, Ordering::Release);
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            for worker in workers {
+                if worker.join().is_err() {
+                    failed.store(true, Ordering::Release);
                     if let Ok(mut first) = failure.lock()
                         && first.is_none()
                     {
-                        *first = Some(error);
+                        *first = Some(RepositoryError::Sync(
+                            "a repository download worker stopped unexpectedly".into(),
+                        ));
                     }
-                    failed.store(true, Ordering::Release);
-                }
-            }));
-        }
-        for worker in workers {
-            if worker.join().is_err() {
-                failed.store(true, Ordering::Release);
-                if let Ok(mut first) = failure.lock()
-                    && first.is_none()
-                {
-                    *first = Some(RepositoryError::Sync(
-                        "a repository download worker stopped unexpectedly".into(),
-                    ));
                 }
             }
-        }
-    });
+        });
+    }
 
     let mut failure = failure
         .lock()
@@ -369,6 +424,68 @@ where
         Err(error)
     } else {
         Ok(reused_bytes.load(Ordering::Acquire))
+    }
+}
+
+fn wait_to_retry(
+    attempts: u32,
+    control: &SyncControl,
+    failed: &AtomicBool,
+) -> Result<(), RepositoryError> {
+    let end = Instant::now() + Duration::from_secs(1 << (attempts - 1));
+    while Instant::now() < end {
+        control.checkpoint()?;
+        if failed.load(Ordering::Acquire) {
+            return Err(RepositoryError::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Hashes a file while it is written, so it need not be read back.
+struct HashedFile {
+    file: std::fs::File,
+    digest: Sha1,
+}
+
+impl HashedFile {
+    fn create(root: &Directory, path: &Path) -> Result<Self, RepositoryError> {
+        Ok(Self {
+            file: root.create(path).map_err(local_error)?,
+            digest: Sha1::new(),
+        })
+    }
+
+    /// `stream_exact` has already checked the size.
+    fn finish(self, entry: &ManifestEntry) -> Result<(), RepositoryError> {
+        self.file.sync_all().map_err(local_error)?;
+        let matches = match &entry.sha1 {
+            Some(expected) => {
+                format!("{:x}", self.digest.finalize()).eq_ignore_ascii_case(expected)
+            }
+            None => entry.size == 0,
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err(RepositoryError::Sync(format!(
+                "SHA-1 mismatch for {}",
+                entry.local_path.display()
+            )))
+        }
+    }
+}
+
+impl Write for HashedFile {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let count = self.file.write(bytes)?;
+        self.digest.update(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
     }
 }
 
@@ -460,8 +577,11 @@ where
             Ok(())
         }
     };
+    // Taken back out of the progress when this attempt fails.
+    let counted = std::cell::Cell::new(0);
     let after_write = |count: u64| {
         downloaded_bytes.fetch_add(count, Ordering::AcqRel);
+        counted.set(counted.get() + count);
         emit_download_progress(
             downloaded_bytes,
             completed_files,
@@ -518,38 +638,36 @@ where
             Err(RepositoryError::Cancelled) => return Err(RepositoryError::Cancelled),
             // Anything else falls back to downloading the whole file.
             Ok(false) | Err(_) => {
-                downloaded_bytes.fetch_sub(credit.progress, Ordering::AcqRel);
+                downloaded_bytes.fetch_sub(counted.take(), Ordering::AcqRel);
                 remove_target()?;
             }
         }
     }
 
-    let mut file = staging_root.create(&target).map_err(local_error)?;
-    let mut response = https_request(client, endpoint, &remote)?;
-    if response
-        .content_length()
-        .is_some_and(|size| size > entry.size)
-    {
-        return Err(RepositoryError::TooLarge);
+    let result = (|| {
+        let mut file = HashedFile::create(staging_root, &target)?;
+        let mut response = https_request(client, endpoint, &remote)?;
+        if response
+            .content_length()
+            .is_some_and(|size| size > entry.size)
+        {
+            return Err(RepositoryError::TooLarge);
+        }
+        stream_exact(
+            &mut response,
+            &mut file,
+            entry.size,
+            &remote,
+            before_read,
+            |count| after_write(count as u64),
+        )?;
+        control.checkpoint()?;
+        file.finish(entry)
+    })();
+    if let Err(error) = result {
+        downloaded_bytes.fetch_sub(counted.take(), Ordering::AcqRel);
+        return Err(error);
     }
-    stream_exact(
-        &mut response,
-        &mut file,
-        entry.size,
-        &remote,
-        before_read,
-        |count| after_write(count as u64),
-    )?;
-    file.sync_all()
-        .map_err(|error| RepositoryError::Sync(error.to_string()))?;
-    control.checkpoint()?;
-    verify_file(
-        staging_root,
-        &target,
-        entry.size,
-        entry.sha1.as_deref(),
-        control,
-    )?;
     finish_download(
         staging_root,
         &target,
@@ -618,7 +736,7 @@ where
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(local_error(error)),
     }
-    let mut file = staging_root.create(&target).map_err(local_error)?;
+    let mut file = HashedFile::create(staging_root, &target)?;
     let remote = entry.remote_path.to_string_lossy().replace('\\', "/");
     let current_file = entry.local_path.to_string_lossy().into_owned();
     emit_download_progress(
@@ -632,51 +750,51 @@ where
         true,
     )?;
 
-    ftp.retr(&remote, |reader| {
-        stream_exact(
-            reader,
-            &mut file,
-            entry.size,
-            &remote,
-            || {
-                control.checkpoint()?;
-                if failed.load(Ordering::Acquire) {
-                    Err(RepositoryError::Cancelled)
-                } else {
-                    Ok(())
-                }
-            },
-            |count| {
-                downloaded_bytes.fetch_add(count as u64, Ordering::AcqRel);
-                emit_download_progress(
-                    downloaded_bytes,
-                    completed_files,
-                    total_bytes,
-                    total_files,
-                    &current_file,
-                    progress_gate,
-                    on_progress,
-                    false,
-                )
-            },
-        )
-        .map_err(as_ftp_io_error)?;
-        Ok(())
-    })
-    .map_err(|error| RepositoryError::Transfer(format!("{remote}: {error}")))?;
-    file.sync_all()
-        .map_err(|error| RepositoryError::Sync(error.to_string()))?;
-    control.checkpoint()?;
-    verify_file(
+    // Taken back out of the progress when this attempt fails.
+    let counted = std::cell::Cell::new(0);
+    let result = ftp
+        .retr(&remote, |reader| {
+            stream_exact(
+                reader,
+                &mut file,
+                entry.size,
+                &remote,
+                || {
+                    control.checkpoint()?;
+                    if failed.load(Ordering::Acquire) {
+                        Err(RepositoryError::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                },
+                |count| {
+                    downloaded_bytes.fetch_add(count as u64, Ordering::AcqRel);
+                    counted.set(counted.get() + count as u64);
+                    emit_download_progress(
+                        downloaded_bytes,
+                        completed_files,
+                        total_bytes,
+                        total_files,
+                        &current_file,
+                        progress_gate,
+                        on_progress,
+                        false,
+                    )
+                },
+            )
+            .map_err(as_ftp_io_error)
+        })
+        .map_err(|error| RepositoryError::Transfer(format!("{remote}: {error}")))
+        .and_then(|()| control.checkpoint())
+        .and_then(|()| file.finish(entry));
+    if let Err(error) = result {
+        downloaded_bytes.fetch_sub(counted.take(), Ordering::AcqRel);
+        return Err(error);
+    }
+    finish_download(
         staging_root,
         &target,
-        entry.size,
-        entry.sha1.as_deref(),
-        control,
-    )?;
-    staging_root.rename(&target, &ready).map_err(local_error)?;
-    completed_files.fetch_add(1, Ordering::AcqRel);
-    emit_download_progress(
+        &ready,
         downloaded_bytes,
         completed_files,
         total_bytes,
@@ -684,9 +802,7 @@ where
         &current_file,
         progress_gate,
         on_progress,
-        true,
-    )?;
-    Ok(())
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

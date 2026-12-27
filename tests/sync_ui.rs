@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -36,6 +37,8 @@ fn file(path: &str) -> Option<&'static [u8]> {
     })
 }
 
+static DROPPED: AtomicBool = AtomicBool::new(false);
+
 fn ftp(mut control: TcpStream) {
     let mut reader = BufReader::new(control.try_clone().unwrap());
     let mut passive = None;
@@ -63,7 +66,17 @@ fn ftp(mut control: TcpStream) {
                 Some(contents) => {
                     control.write_all(b"150 Opening\r\n").unwrap();
                     let (mut data, _) = passive.take().unwrap().accept().unwrap();
-                    let _ = data.write_all(contents);
+                    if argument.ends_with("example.pbo") && !DROPPED.swap(true, Ordering::SeqCst) {
+                        // The first try breaks off halfway.
+                        let _ = data.write_all(&contents[..5]);
+                    } else if argument.ends_with("file.pbo") {
+                        for byte in contents {
+                            std::thread::sleep(std::time::Duration::from_millis(600));
+                            let _ = data.write_all(&[*byte]);
+                        }
+                    } else {
+                        let _ = data.write_all(contents);
+                    }
                     "226 Complete\r\n".to_owned()
                 }
                 None => "550 No such file\r\n".to_owned(),
@@ -151,7 +164,15 @@ fn repository_is_added_checked_and_downloaded() {
     shot(&mut harness, "repository-update");
     assert!(!target.join("@Bravo").exists(), "a check must not download");
 
+    // Something the unit removed from its mod long ago.
+    fs::create_dir_all(target.join("@Bravo")).unwrap();
+    fs::write(target.join("@Bravo/old.pbo"), "old").unwrap();
     click(&mut harness, download);
+    wait_for(&mut harness, "Download speed");
+    for _ in 0..4 {
+        settle(&mut harness);
+    }
+    shot(&mut harness, "repository-downloading");
     // After the download the app checks again and finds nothing left to do.
     wait_for(&mut harness, "Check for Updates");
     shot(&mut harness, "repository-synced");
@@ -160,6 +181,15 @@ fn repository_is_added_checked_and_downloaded() {
         fs::read(target.join("@Alpha/addons/example.pbo")).unwrap(),
         b"fixture data"
     );
+
+    assert!(DROPPED.load(Ordering::SeqCst), "the retry was not tested");
+    click(&mut harness, "Leftover Files (1)");
+    shot(&mut harness, "repository-leftovers");
+    click(&mut harness, "Delete All");
+    wait_for(&mut harness, "Check for Updates");
+    assert!(!target.join("@Bravo/old.pbo").exists());
+    assert!(target.join("@Bravo/file.pbo").exists());
+    assert!(harness.query_by_label("Leftover Files (1)").is_none());
 
     // So does the server it publishes.
     click(&mut harness, "Online");

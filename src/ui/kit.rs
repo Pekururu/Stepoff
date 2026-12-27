@@ -668,6 +668,24 @@ pub fn input(
     response
 }
 
+/// Small bar chart, newest value on the right, scaled to its highest bar.
+pub fn bars(ui: &Ui, area: Rect, values: impl DoubleEndedIterator<Item = f32> + Clone) {
+    const STEP: f32 = 4.0;
+    fill(ui, area, INPUT);
+    let count = (area.width() / STEP) as usize;
+    let recent = values.rev().take(count);
+    let highest = recent.clone().fold(1.0, f32::max);
+    for (index, value) in recent.enumerate() {
+        let height = (area.height() * value / highest).max(1.0);
+        let left = area.right() - (index + 1) as f32 * STEP;
+        fill(
+            ui,
+            rect(left + 1.0, area.bottom() - height, STEP - 1.0, height),
+            ACCENT,
+        );
+    }
+}
+
 pub fn progress(ui: &Ui, rect: Rect, fraction: Option<f32>) {
     fill(ui, rect, INPUT);
     let (start, width) = match fraction {

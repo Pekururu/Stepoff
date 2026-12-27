@@ -58,6 +58,45 @@ pub(super) fn build_addon_catalog(entries: &[ManifestEntry]) -> Vec<AddonCatalog
     catalog
 }
 
+/// Local files inside the checked addon folders that the repository no longer
+/// has. Folders the repository does not know are the user's own and are skipped.
+pub(super) fn find_extra_files(
+    manifest: &SyncManifest,
+    addons: &[String],
+    destination: &Path,
+) -> Vec<ExtraFile> {
+    // Ignoring case can only hide an extra file, never list a wanted one.
+    let plain = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let known = manifest
+        .entries
+        .iter()
+        .map(|entry| plain(&entry.local_path))
+        .collect::<std::collections::HashSet<_>>();
+    let folders = manifest
+        .entries
+        .iter()
+        .map(|entry| entry.addon_name.as_str())
+        .filter(|name| addons.iter().any(|addon| addon.eq_ignore_ascii_case(name)))
+        .collect::<std::collections::BTreeSet<_>>();
+    folders
+        .into_iter()
+        .flat_map(|name| {
+            walkdir::WalkDir::new(destination.join(name))
+                .follow_root_links(false)
+                .sort_by_file_name()
+        })
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| {
+            let path = entry.path().strip_prefix(destination).ok()?;
+            (!known.contains(&plain(path))).then_some(ExtraFile {
+                relative_path: path.to_str()?.to_owned(),
+                size: entry.metadata().ok()?.len(),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(super) fn build_sync_plan<F: Fn(CheckProgress)>(
     manifest: &SyncManifest,
@@ -133,6 +172,7 @@ pub(super) fn build_sync_plan_controlled<F: Fn(CheckProgress)>(
         download_bytes: 0,
         final_bytes: 0,
         operations: Vec::new(),
+        extra_files: Vec::new(),
     };
 
     let selected_entries: Vec<&ManifestEntry> = manifest

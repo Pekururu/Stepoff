@@ -31,14 +31,18 @@ use suppaftp::{FtpError, FtpStream, types::FileType};
 use url::Url;
 
 use crate::model::{
-    AddonCatalogEntry, CheckPhase, CheckProgress, ManifestSummary, PublishedModset,
+    AddonCatalogEntry, CheckPhase, CheckProgress, ExtraFile, ManifestSummary, PublishedModset,
     PublishedServer, RepositoryInfo, RepositorySnapshot, SyncAction, SyncPhase, SyncPlan,
     SyncPlanItem, SyncProgress, SyncResult,
 };
 
 const MAX_AUTOCONFIG_SIZE: usize = 1024 * 1024;
 const MAX_MANIFEST_SIZE: usize = 64 * 1024 * 1024;
-const MAX_PARALLEL_DOWNLOADS: usize = 8;
+/// Repositories hold thousands of small files, where the wait per file and not
+/// the line sets the pace.
+const MAX_PARALLEL_DOWNLOADS: usize = 16;
+/// Tries per file or connection, waiting 1, 2, 4 and 8 seconds in between.
+const MAX_ATTEMPTS: u32 = 5;
 const HTTPS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTPS_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the file check reports back while hashing.
@@ -253,14 +257,16 @@ pub async fn plan_sync<F: Fn(CheckProgress) + Send + 'static>(
         let _lock = root.lock().map_err(local_error)?;
         control.checkpoint()?;
         let (manifest, _) = fetch_repository_metadata(&transfer)?;
-        build_sync_plan_controlled(
+        let mut plan = build_sync_plan_controlled(
             &manifest,
             &selected_addons,
             &root,
             full_verification,
             &control,
             &on_progress,
-        )
+        )?;
+        plan.extra_files = find_extra_files(&manifest, &plan.resolved_addons, &destination);
+        Ok(plan)
     })
     .await
     .map_err(|error| RepositoryError::Local(error.to_string()))?
@@ -334,6 +340,37 @@ where
     })
     .await
     .map_err(|error| RepositoryError::Sync(error.to_string()))?
+}
+
+/// Deletes files a plan listed as extra, and folders that end up empty.
+pub fn remove_extra_files(
+    destination: &Path,
+    files: &[ExtraFile],
+) -> Result<usize, RepositoryError> {
+    let root = Directory::open(destination).map_err(local_error)?;
+    let _lock = root.lock().map_err(local_error)?;
+    for file in files {
+        let path = Path::new(&file.relative_path);
+        if !file.relative_path.starts_with('@') || path.components().count() < 2 {
+            return Err(RepositoryError::UnsafePath(file.relative_path.clone()));
+        }
+        match root.remove(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(RepositoryError::Local(format!(
+                    "{}: {error}",
+                    file.relative_path
+                )));
+            }
+            _ => {}
+        }
+        // `remove_dir` refuses folders that still hold something.
+        let _ = path
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| folder.components().count() > 1)
+            .try_for_each(|folder| std::fs::remove_dir(destination.join(folder)));
+    }
+    Ok(files.len())
 }
 
 fn local_error(error: std::io::Error) -> RepositoryError {

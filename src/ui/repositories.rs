@@ -4,15 +4,15 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Align, Color32, Rect, Sense, Ui, pos2};
+use eframe::egui::{self, Align, Color32, Rect, Sense, Ui, pos2, vec2};
 
 use super::{
     App, addon_name,
     addons::empty,
-    dialogs::{Confirm, Dialog, RepositoryForm},
+    dialogs::{Answer, Confirm, Dialog, RepositoryForm, buttons, title_row},
     kit::{self, Font, rect},
     new_id,
 };
@@ -34,6 +34,7 @@ pub(super) enum Event {
     Checking(String, CheckProgress),
     Checked(String, Result<SyncPlan, String>),
     Syncing(String, SyncProgress),
+    Cleaned(String, Result<usize, String>),
     Synced(String, Result<SyncResult, String>),
 }
 
@@ -71,6 +72,63 @@ struct Job {
     control: Arc<SyncControl>,
     paused: bool,
     progress: Progress,
+    speed: Option<Speed>,
+}
+
+/// Download speed, sampled twice a second.
+struct Speed {
+    at: Instant,
+    bytes: u64,
+    /// Bytes per second, oldest first.
+    samples: VecDeque<f32>,
+}
+
+impl Speed {
+    const INTERVAL: Duration = Duration::from_millis(500);
+
+    fn new(bytes: u64) -> Self {
+        Self {
+            at: Instant::now(),
+            bytes,
+            samples: VecDeque::new(),
+        }
+    }
+
+    fn sample(&mut self, bytes: u64) {
+        let elapsed = self.at.elapsed();
+        if elapsed < Self::INTERVAL {
+            return;
+        }
+        // A failed file is taken back out of the count, hence saturating.
+        let speed = bytes.saturating_sub(self.bytes) as f32 / elapsed.as_secs_f32();
+        self.samples.push_back(speed);
+        if self.samples.len() > 120 {
+            self.samples.pop_front();
+        }
+        (self.at, self.bytes) = (Instant::now(), bytes);
+    }
+
+    /// Average over the last `count` samples.
+    fn average(&self, count: usize) -> f32 {
+        let recent = self.samples.iter().rev().take(count);
+        recent.clone().sum::<f32>() / recent.len().max(1) as f32
+    }
+
+    fn label(&self) -> String {
+        format!("{}/s", kit::bytes(self.average(4) as u64))
+    }
+
+    fn time_left(&self, bytes: u64) -> Option<String> {
+        let speed = self.average(20);
+        if speed < 1.0 {
+            return None;
+        }
+        Some(match (bytes as f32 / speed) as u64 {
+            seconds @ ..60 => format!("{seconds} s left"),
+            seconds @ ..3600 => format!("{} min left", seconds.div_ceil(60)),
+            seconds => format!("{} h {} min left", seconds / 3600, seconds % 3600 / 60),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -99,6 +157,14 @@ impl State {
             job: None,
             queue: VecDeque::new(),
             filter: Filter::All,
+        }
+    }
+
+    /// What the footer says while a job runs.
+    pub fn activity(&self) -> String {
+        match self.job.as_ref().and_then(|job| job.speed.as_ref()) {
+            Some(speed) => format!("Syncing  ·  {}", speed.label()),
+            None => "Syncing".into(),
         }
     }
 
@@ -248,6 +314,7 @@ impl App {
                 control: control.clone(),
                 paused: false,
                 progress: Progress::Starting,
+                speed: None,
             });
             let worker = self.worker.clone();
             std::thread::spawn(move || {
@@ -374,6 +441,13 @@ impl App {
                 }
                 self.start_next();
             }
+            Event::Cleaned(id, result) => {
+                self.report(
+                    result.map(|count| format!("{} deleted", kit::count(count, "leftover file"))),
+                );
+                self.scan();
+                self.enqueue(id, Task::Check { full: false });
+            }
             Event::Synced(id, result) => {
                 self.finish_job(&id);
                 match result {
@@ -412,6 +486,15 @@ impl App {
         if let Some(job) = &mut self.repositories.job
             && job.repository == id
         {
+            if let Progress::Sync(item) = &progress {
+                if matches!(item.phase, SyncPhase::Downloading) {
+                    job.speed
+                        .get_or_insert_with(|| Speed::new(item.downloaded_bytes))
+                        .sample(item.downloaded_bytes);
+                } else {
+                    job.speed = None;
+                }
+            }
             job.progress = progress;
         }
     }
@@ -577,6 +660,10 @@ impl App {
             .get(&saved.id)
             .unwrap_or(&empty_detail);
         let updates = detail.updates().map(|plan| plan.download_bytes);
+        let extras = detail
+            .plan
+            .as_ref()
+            .map_or(0, |plan| plan.extra_files.len());
         let working = self.repositories.working_on(&saved.id);
         let queued = self
             .repositories
@@ -711,8 +798,21 @@ impl App {
             .show(ui, rect(card.right() - 56.0, top + 20.0, 36.0, 32.0));
         egui::Popup::menu(&more).show(|ui| self.repository_menu(ui, saved, &modsets, working));
 
-        let area = rect(left, top + 146.0, card.width() - 40.0, 40.0);
+        let mut area = rect(left, top + 146.0, card.width() - 40.0, 40.0);
         let idle = !working && !queued;
+        if extras > 0 {
+            let button = kit::inset_right(area, 0.0, 170.0, 40.0);
+            area.set_right(button.left() - 8.0);
+            if kit::button(&format!("Leftover Files ({extras})"))
+                .enabled(idle)
+                .salt((&saved.id, "extras"))
+                .show(ui, button)
+                .on_hover_text("Files your unit removed from its mods, still on this computer")
+                .clicked()
+            {
+                self.dialog = Some(Dialog::Leftovers(saved.id.clone()));
+            }
+        }
         if let Some(size) = updates {
             if kit::button(&format!("Download Update ({})", kit::bytes(size)))
                 .primary()
@@ -730,6 +830,82 @@ impl App {
             .clicked()
         {
             self.enqueue(saved.id.clone(), Task::Check { full: false });
+        }
+    }
+
+    pub(super) fn leftovers_dialog(&mut self, ctx: &egui::Context, id: String) -> Option<Dialog> {
+        let saved = self.repositories.saved.iter().find(|item| item.id == id)?;
+        let files = &self
+            .repositories
+            .details
+            .get(&id)?
+            .plan
+            .as_ref()?
+            .extra_files;
+        let mut answer = Answer::Open;
+        let closed = kit::modal(ctx, "leftovers", vec2(640.0, 460.0), |ui, area| {
+            let total = files.iter().map(|file| file.size).sum();
+            let title = format!(
+                "{}  ·  {}",
+                kit::count(files.len(), "leftover file"),
+                kit::bytes(total)
+            );
+            let y = title_row(ui, area, &title);
+            kit::paragraph(
+                ui,
+                rect(area.left() + 24.0, y - 10.0, area.width() - 48.0, 34.0),
+                &format!(
+                    "{} no longer has these, but Arma may still load them. If you added any yourself, keep them. Deleting can't be undone.",
+                    saved.name
+                ),
+                kit::SECONDARY,
+            );
+            let list = Rect::from_min_max(
+                pos2(area.left(), y + 34.0),
+                pos2(area.right(), area.bottom() - 60.0),
+            );
+            kit::scroll(ui, list, "leftover-list", |ui| {
+                for file in files {
+                    let (row, _) = kit::row(ui, 30.0, Sense::hover());
+                    if !ui.is_rect_visible(row) {
+                        continue;
+                    }
+                    kit::text(
+                        ui,
+                        Rect::from_min_max(
+                            pos2(row.left() + 24.0, row.top()),
+                            pos2(row.right() - 110.0, row.bottom()),
+                        ),
+                        &file.relative_path,
+                        Font::Mono.id(11.0),
+                        kit::TEXT,
+                        Align::Min,
+                    );
+                    kit::text(
+                        ui,
+                        kit::inset_right(row, 24.0, 80.0, 30.0),
+                        &kit::bytes(file.size),
+                        Font::Regular.id(11.0),
+                        kit::MUTED,
+                        Align::Max,
+                    );
+                }
+            });
+            answer = buttons(ui, area, "Delete All", !files.is_empty(), None);
+        });
+        match answer {
+            Answer::Accept => {
+                let (worker, files) = (self.worker.clone(), files.clone());
+                let destination = PathBuf::from(&saved.destination);
+                std::thread::spawn(move || {
+                    let result = repository::remove_extra_files(&destination, &files)
+                        .map_err(|error| error.to_string());
+                    worker.send(super::Event::Repository(Event::Cleaned(id, result)));
+                });
+                None
+            }
+            Answer::Cancel => None,
+            Answer::Open => (!closed).then_some(Dialog::Leftovers(id)),
         }
     }
 
@@ -829,6 +1005,43 @@ impl App {
             .map(|saved| saved.name.as_str())
             .unwrap_or_default();
         let (title, amount, fraction, note) = describe(&job.progress, job.task);
+        let mut width = width;
+        if let (Some(speed), Progress::Sync(item)) = (&mut job.speed, &job.progress) {
+            // Also when nothing arrives, so a stall shows as one.
+            speed.sample(item.downloaded_bytes);
+            ui.ctx().request_repaint_after(Speed::INTERVAL);
+            let chart = rect(pane.right() - 300.0, top + 48.0, 280.0, 58.0);
+            width -= 304.0;
+            let line = rect(chart.left(), chart.top(), chart.width(), 20.0);
+            let label = speed.label();
+            ui.interact(line, ui.id().with("speed"), Sense::hover())
+                .on_hover_text("Download speed")
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Download speed")
+                });
+            kit::text(
+                ui,
+                line,
+                &label,
+                Font::Bold.id(15.0),
+                kit::ACCENT,
+                Align::Min,
+            );
+            let rest = item.total_bytes.saturating_sub(item.downloaded_bytes);
+            if let Some(left) = speed.time_left(rest).filter(|_| !job.paused) {
+                kit::text(
+                    ui,
+                    line,
+                    &left,
+                    Font::Medium.id(11.5),
+                    kit::SECONDARY,
+                    Align::Max,
+                );
+            }
+            let bars = Rect::from_min_max(pos2(chart.left(), chart.top() + 24.0), chart.max);
+            kit::bars(ui, bars, speed.samples.iter().copied());
+        }
+        let line = rect(left, top + 58.0, width, 24.0);
         kit::icon(
             ui,
             kit::inset(line, 0.0, 22.0, 22.0),
@@ -857,7 +1070,7 @@ impl App {
         kit::progress(ui, rect(left, top + 96.0, width, 6.0), fraction);
         kit::text(
             ui,
-            rect(left, top + 118.0, width - 220.0, 24.0),
+            rect(left, top + 118.0, pane.width() - 260.0, 24.0),
             if job.paused { "Paused" } else { &note },
             Font::Regular.id(11.0),
             kit::MUTED,

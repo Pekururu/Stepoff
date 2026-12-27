@@ -78,6 +78,15 @@ pub struct SyncPlan {
     pub download_bytes: u64,
     pub final_bytes: u64,
     pub operations: Vec<SyncPlanItem>,
+    /// Files in the synced addon folders that the repository does not have.
+    pub extra_files: Vec<ExtraFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraFile {
+    pub relative_path: String,
+    pub size: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]

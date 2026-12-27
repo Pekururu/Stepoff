@@ -22,6 +22,8 @@ pub(super) enum Dialog {
     Profiles,
     Profile(ProfileForm),
     Missing(Missing),
+    /// Files a repository no longer has, by repository ID.
+    Leftovers(String),
     Confirm(Confirm),
 }
 
@@ -121,6 +123,7 @@ impl App {
                 Dialog::Profiles => self.profiles_dialog(ctx),
                 Dialog::Profile(form) => self.profile_form(ctx, form),
                 Dialog::Missing(missing) => missing_dialog(ctx, missing),
+                Dialog::Leftovers(id) => self.leftovers_dialog(ctx, id),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
             };
             // An action inside the dialog may have opened the next one.

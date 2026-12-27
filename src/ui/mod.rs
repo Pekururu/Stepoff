@@ -965,13 +965,13 @@ impl App {
             kit::caption(ui, left, &self.summary(), Align::Min);
         }
         let (state, color) = if self.scanning {
-            ("Scanning", kit::ACCENT)
+            ("Scanning".to_owned(), kit::ACCENT)
         } else if self.repositories.busy() {
-            ("Syncing", kit::ACCENT)
+            (self.repositories.activity(), kit::ACCENT)
         } else if self.blocker.is_some() {
-            ("Arma 3 not ready", kit::DANGER)
+            ("Arma 3 not ready".to_owned(), kit::DANGER)
         } else {
-            ("Ready", kit::TEXT)
+            ("Ready".to_owned(), kit::TEXT)
         };
         let label = format!("{state}  ·  Stepoff {}", env!("CARGO_PKG_VERSION")).to_uppercase();
         let width = kit::tracked(

@@ -243,11 +243,8 @@ pub(super) fn worth_trying(endpoint: &TransferEndpoint, entry: &ManifestEntry) -
         && entry.size >= MIN_PARTIAL_SIZE
 }
 
-/// Bytes counted toward progress, so they can be taken back if the partial
-/// download gives up and the file downloads whole.
 #[derive(Default)]
 pub(super) struct Credit {
-    pub(super) progress: u64,
     pub(super) reused: u64,
 }
 
@@ -310,7 +307,6 @@ pub(super) fn build_partial(
         local.read_exact(bytes).map_err(local_error)?;
         file.seek(SeekFrom::Start(offset)).map_err(local_error)?;
         file.write_all(bytes).map_err(local_error)?;
-        credit.progress += bytes.len() as u64;
         credit.reused += bytes.len() as u64;
         on_bytes(bytes.len() as u64)?;
     }
@@ -345,10 +341,7 @@ pub(super) fn build_partial(
             end - start,
             &remote,
             &mut *before_read,
-            |count| {
-                credit.progress += count as u64;
-                on_bytes(count as u64)
-            },
+            |count| on_bytes(count as u64),
         )?;
     }
     file.sync_all().map_err(local_error)?;

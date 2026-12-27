@@ -757,6 +757,49 @@ mod reliability_tests {
     }
 
     #[test]
+    fn extra_files_are_found_and_removed_without_touching_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let write = |path: &str| {
+            let path = temp.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"data").unwrap();
+        };
+        for path in ["@Test/FILE", "@Test/old/gone.pbo", "@Mine/own.pbo"] {
+            write(path);
+        }
+        let manifest = SyncManifest {
+            summary: ManifestSummary {
+                directories: 1,
+                files: 1,
+                total_bytes: 4,
+                compressed_files: 0,
+                addon_roots: 1,
+                unhashed_files: 0,
+            },
+            entries: vec![entry("file", b"data")],
+        };
+        let addons = ["@Test".to_owned(), "@Mine".to_owned()];
+        assert!(find_extra_files(&manifest, &addons[1..], temp.path()).is_empty());
+        let extra = find_extra_files(&manifest, &addons, temp.path());
+        assert_eq!(extra.len(), 1);
+        assert_eq!(
+            Path::new(&extra[0].relative_path),
+            Path::new("@Test/old/gone.pbo")
+        );
+        assert_eq!(remove_extra_files(temp.path(), &extra).unwrap(), 1);
+        assert!(!temp.path().join("@Test/old").exists());
+        assert!(temp.path().join("@Test/FILE").exists());
+        assert!(temp.path().join("@Mine/own.pbo").exists());
+        for path in ["notes.txt", "@Test", "@Test/../keep"] {
+            let file = crate::model::ExtraFile {
+                relative_path: path.into(),
+                size: 0,
+            };
+            assert!(remove_extra_files(temp.path(), &[file]).is_err(), "{path}");
+        }
+    }
+
+    #[test]
     fn verified_staging_is_reused_without_a_network_connection() {
         let temp = tempfile::tempdir().unwrap();
         let root = Directory::open(temp.path()).unwrap();

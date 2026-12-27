@@ -51,12 +51,14 @@ pub(super) fn recover_install(
     root: &Directory,
     control: &SyncControl,
 ) -> Result<(), RepositoryError> {
-    recover_install_reporting(root, control, &|_, _, _| {})
+    recover_install_reporting(root, control, false, &|_, _, _| {})
 }
 
+/// `verified` skips reading staged files again that this very run has checked.
 fn recover_install_reporting(
     root: &Directory,
     control: &SyncControl,
+    verified: bool,
     report: &impl Fn(usize, usize, &Path),
 ) -> Result<(), RepositoryError> {
     let file = match root.read(Path::new(JOURNAL)) {
@@ -82,13 +84,15 @@ fn recover_install_reporting(
         // A crash after rename but before journal removal is safe to replay.
         match root.read(&entry.staged) {
             Ok(_) => {
-                verify_file(
-                    root,
-                    &entry.staged,
-                    entry.size,
-                    entry.sha1.as_deref(),
-                    control,
-                )?;
+                if !verified {
+                    verify_file(
+                        root,
+                        &entry.staged,
+                        entry.size,
+                        entry.sha1.as_deref(),
+                        control,
+                    )?;
+                }
                 root.rename(&entry.staged, &entry.target)
                     .map_err(local_error)?;
             }
@@ -106,6 +110,26 @@ fn recover_install_reporting(
         report(index + 1, pending.len(), &entry.target);
     }
     root.remove(Path::new(JOURNAL)).map_err(local_error)
+}
+
+/// Lets the check after the sync trust the hashes made during the download.
+fn remember_installed(root: &Directory, entries: &[&ManifestEntry]) {
+    let mut cache = crate::check_cache::Cache::load(root);
+    for entry in entries {
+        if let Some(sha1) = &entry.sha1
+            && let Ok(metadata) = root
+                .read(&entry.local_path)
+                .and_then(|file| file.metadata())
+        {
+            cache.remember(
+                &entry.local_path.to_string_lossy(),
+                entry.size,
+                crate::check_cache::modified_at(&metadata),
+                sha1.clone(),
+            );
+        }
+    }
+    cache.save(root);
 }
 
 pub(super) fn download_and_install<F>(
@@ -208,7 +232,7 @@ where
             total_files: entries.len(),
             current_file: None,
         });
-        recover_install_reporting(root, control, &|completed, total, path| {
+        recover_install_reporting(root, control, true, &|completed, total, path| {
             on_progress(SyncProgress {
                 phase: SyncPhase::Installing,
                 downloaded_bytes: transfer_bytes,
@@ -218,6 +242,7 @@ where
                 current_file: Some(path.to_string_lossy().into_owned()),
             });
         })?;
+        remember_installed(root, &entries);
     }
     Ok(SyncResult {
         installed_files: entries.len(),
