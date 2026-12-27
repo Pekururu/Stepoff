@@ -103,6 +103,13 @@ pub struct DlcDetection {
     pub dlcs: Vec<DetectedDlc>,
 }
 
+/// Whether a name from a modset is a DLC; Arma3Sync writes some in capitals.
+pub fn is_handle(name: &str) -> bool {
+    SELECTABLE_DLC
+        .iter()
+        .any(|dlc| dlc.handle.eq_ignore_ascii_case(name))
+}
+
 pub fn detect() -> DlcDetection {
     let Some(installation) = crate::steam::discover_arma() else {
         return DlcDetection {

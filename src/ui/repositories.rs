@@ -430,9 +430,8 @@ impl App {
     pub(super) fn apply_modset(&mut self, saved: &SavedRepository, modset: &PublishedModset) {
         let mut ids: Vec<String> = Vec::new();
         for name in &modset.addons {
-            let lower = name.to_ascii_lowercase();
-            let id = if self.dlc.dlcs.iter().any(|dlc| dlc.handle == lower) {
-                format!("dlc:{lower}")
+            let id = if crate::dlc::is_handle(name) {
+                format!("dlc:{}", name.to_ascii_lowercase())
             } else {
                 // The name comes from the server and must stay one folder name.
                 if name.is_empty() || name.contains(['/', '\\']) || matches!(&**name, "." | "..") {

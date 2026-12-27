@@ -105,6 +105,14 @@ pub(super) fn decode_events(bytes: &[u8]) -> Result<Vec<PublishedModset>, Reposi
             )));
         }
         let mut addons = hash_map_string_keys(event, "addonNames")?;
+        // Arma3Sync 2026 lists DLC apart from addons; older ones mixed them in.
+        if event
+            .get_field("dlcNames")
+            .and_then(Value::object_data)
+            .is_some()
+        {
+            addons.extend(hash_map_string_keys(event, "dlcNames")?);
+        }
         let mut userconfig_folders = hash_map_string_keys(event, "userconfigFolderNames")?;
         // HashMap serialization has no semantic launch order. Sorting here is
         // only for stable display/diff output; profiles supply real ordering.

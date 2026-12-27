@@ -459,7 +459,9 @@ mod compatibility_tests {
         let events = decode_events(include_bytes!("../../tests/fixtures/events.gz")).unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].name, "Unit");
-        assert_eq!(events[1].addons, ["@Alpha", "@Bravo"]);
+        assert_eq!(events[1].addons, ["@Alpha", "@Bravo", "GM"]);
+        // Written without the DLC field, as older Arma3Sync does.
+        assert_eq!(events[0].addons, ["@Alpha", "@Bravo", "@External"]);
         assert_eq!(events[1].userconfig_folders, ["test-config"]);
     }
     #[test]

@@ -170,9 +170,10 @@ fn repository_is_added_checked_and_downloaded() {
     click(&mut harness, "Close");
     let groups = stepoff::addon_groups::list().unwrap();
     let unit = groups.iter().find(|group| group.name == "Unit").unwrap();
-    assert_eq!(unit.addon_ids.len(), 2);
+    assert_eq!(unit.addon_ids.len(), 3);
+    assert_eq!(unit.addon_ids[2], "dlc:gm");
     let catalog = stepoff::sources::catalog().unwrap();
-    for id in &unit.addon_ids {
+    for id in &unit.addon_ids[..2] {
         assert!(catalog.iter().any(|addon| addon.id == *id), "{id} unknown");
     }
     shot(&mut harness, "addons-synced");
