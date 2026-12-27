@@ -78,7 +78,10 @@ pub fn launch(
     #[cfg(target_os = "linux")]
     ensure_steam_running()?;
     #[cfg(windows)]
-    if let Some(steam) = crate::steam::windows_steam_executable() {
+    // Starting Steam again while it runs would bring up its window.
+    if !process_running("steam.exe")
+        && let Some(steam) = crate::steam::windows_steam_executable()
+    {
         std::process::Command::new(steam)
             .arg("-silent")
             .spawn()
@@ -264,6 +267,20 @@ fn process_running(name: &str) -> bool {
                     })
         })
 }
+#[cfg(windows)]
+fn process_running(name: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+
+    std::process::Command::new("tasklist.exe")
+        .args(["/NH", "/FO", "CSV", "/FI", &format!("IMAGENAME eq {name}")])
+        .creation_flags(0x0800_0000)
+        .output()
+        .is_ok_and(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .to_ascii_lowercase()
+                .contains(&format!("\"{}\"", name.to_ascii_lowercase()))
+        })
+}
 #[cfg(target_os = "linux")]
 fn command_exists(name: &str) -> bool {
     std::env::var_os("PATH")
@@ -283,6 +300,14 @@ fn user_home() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod argument_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_running_processes_by_name() {
+        let own = std::env::current_exe().unwrap();
+        assert!(process_running(own.file_name().unwrap().to_str().unwrap()));
+        assert!(!process_running("stepoff-not-running.exe"));
+    }
     use crate::launcher_options::{LauncherSettings, SavedServer};
 
     #[test]
