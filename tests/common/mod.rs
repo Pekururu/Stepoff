@@ -47,6 +47,8 @@ pub fn settle(harness: &mut Harness<App>) {
 
 pub fn click(harness: &mut Harness<'static, App>, label: &str) {
     wait_for(harness, label);
+    // A window that just grew only has its final place in the next frame.
+    harness.run_steps(2);
     harness.get_by_label(label).click();
     settle(harness);
 }
