@@ -608,6 +608,13 @@ impl App {
                     .and_then(|detail| detail.error.take());
                 self.enqueue(id.clone(), Task::Check { full: false });
                 if let Some(error) = failure {
+                    let name = self
+                        .repositories
+                        .saved
+                        .iter()
+                        .find(|saved| saved.id == id)
+                        .map_or("Repository", |saved| saved.name.as_str());
+                    let error = format!("{name}: {error}");
                     self.report(Err(error));
                 }
             }

@@ -181,7 +181,12 @@ pub(super) fn https_request(
     request
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|error| RepositoryError::Transfer(format!("{remote_path}: {error}")))
+        .map_err(|error| match error.status() {
+            Some(reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) => {
+                RepositoryError::NotFound(remote_path.to_owned())
+            }
+            _ => RepositoryError::Transfer(format!("{remote_path}: {error}")),
+        })
 }
 
 pub(super) fn fetch_https_bytes(
@@ -512,10 +517,9 @@ impl HashedFile {
         if matches {
             Ok(())
         } else {
-            Err(RepositoryError::Sync(format!(
-                "SHA-1 mismatch for {}",
-                entry.local_path.display()
-            )))
+            Err(RepositoryError::Outdated(
+                entry.local_path.display().to_string(),
+            ))
         }
     }
 }
@@ -558,7 +562,7 @@ where
         }
         received = received.saturating_add(count as u64);
         if received > expected {
-            return Err(RepositoryError::TooLarge);
+            return Err(RepositoryError::Outdated(label.to_owned()));
         }
         writer
             .write_all(&buffer[..count])
@@ -566,9 +570,7 @@ where
         after_write(count)?;
     }
     if received != expected {
-        return Err(RepositoryError::Transfer(format!(
-            "{label}: expected {expected} bytes, received {received}"
-        )));
+        return Err(RepositoryError::Outdated(label.to_owned()));
     }
     Ok(())
 }
@@ -689,12 +691,18 @@ where
 
     let result = (|| {
         let mut file = HashedFile::create(staging_root, &target)?;
-        let mut response = https_request(client, endpoint, &remote)?;
+        let mut response = https_request(client, endpoint, &remote).map_err(|error| {
+            // The metadata came from the same server, so only this file is gone.
+            match error {
+                RepositoryError::NotFound(path) => RepositoryError::Outdated(path),
+                error => error,
+            }
+        })?;
         if response
             .content_length()
-            .is_some_and(|size| size > entry.size)
+            .is_some_and(|size| size != entry.size)
         {
-            return Err(RepositoryError::TooLarge);
+            return Err(RepositoryError::Outdated(remote.clone()));
         }
         stream_exact(
             &mut response,
@@ -795,9 +803,10 @@ where
 
     // Taken back out of the progress when this attempt fails.
     let counted = std::cell::Cell::new(0);
+    let mut other_size = false;
     let result = ftp
         .retr(&remote, |reader| {
-            stream_exact(
+            let streamed = stream_exact(
                 reader,
                 &mut file,
                 entry.size,
@@ -824,10 +833,32 @@ where
                         false,
                     )
                 },
-            )
-            .map_err(as_ftp_io_error)
+            );
+            match streamed {
+                // The server's reply tells whether this was the whole file.
+                Err(RepositoryError::Outdated(_)) => {
+                    other_size = true;
+                    Ok(())
+                }
+                other => other.map_err(as_ftp_io_error),
+            }
         })
-        .map_err(|error| RepositoryError::Transfer(format!("{remote}: {error}")))
+        .map_err(|error| match error {
+            FtpError::UnexpectedResponse(response)
+                if response.status == suppaftp::Status::FileUnavailable =>
+            {
+                RepositoryError::Outdated(remote.clone())
+            }
+            // Everything listed arrived and there was more.
+            _ if other_size && counted.get() == entry.size => {
+                RepositoryError::Outdated(remote.clone())
+            }
+            error => RepositoryError::Transfer(format!("{remote}: {error}")),
+        })
+        .and_then(|()| match other_size {
+            true => Err(RepositoryError::Outdated(remote.clone())),
+            false => Ok(()),
+        })
         .and_then(|()| control.checkpoint())
         .and_then(|()| file.finish(entry));
     if let Err(error) = result {
@@ -1322,6 +1353,7 @@ mod ftp_tests {
                 &|_| {},
             );
             assert_eq!(result.is_ok(), valid);
+            assert!(valid || matches!(result, Err(RepositoryError::Outdated(_))));
             assert_eq!(root.read(&staging_path(&entry)).is_ok(), valid);
             if !valid {
                 assert!(

@@ -37,6 +37,8 @@ fn file(path: &str) -> Option<&'static [u8]> {
     })
 }
 
+/// Whether the server lost a file that is on its list.
+static GONE: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicBool = AtomicBool::new(false);
 
 fn ftp(mut control: TcpStream) {
@@ -62,7 +64,9 @@ fn ftp(mut control: TcpStream) {
                     format!("227 Passive (127,0,0,1,{},{})\r\n", port / 256, port % 256)
                 }
             }
-            "RETR" => match file(argument) {
+            "RETR" => match file(argument)
+                .filter(|_| !(argument.ends_with("file.pbo") && GONE.load(Ordering::SeqCst)))
+            {
                 Some(contents) => {
                     control.write_all(b"150 Opening\r\n").unwrap();
                     let (mut data, _) = passive.take().unwrap().accept().unwrap();
@@ -184,6 +188,15 @@ fn repository_is_added_checked_and_downloaded() {
     assert_eq!(unit.addon_ids.len(), 3);
     assert_eq!(unit.addon_ids[2], "dlc:gm");
     click(&mut harness, "Repositories");
+
+    GONE.store(true, Ordering::SeqCst);
+    click(&mut harness, download);
+    let outdated = "Synthetic repository: the file list is out of date; \
+                    ask its admin to rebuild it (@Bravo/file.pbo)";
+    wait_for(&mut harness, outdated);
+    shot(&mut harness, "repository-outdated");
+    GONE.store(false, Ordering::SeqCst);
+    wait_for(&mut harness, download);
 
     // Something the unit removed from its mod long ago.
     fs::create_dir_all(target.join("@Bravo")).unwrap();

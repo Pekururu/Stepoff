@@ -127,7 +127,7 @@ mod sync_control_tests {
             |_| Ok(()),
         )
         .unwrap_err();
-        assert!(matches!(error, RepositoryError::Transfer(_)));
+        assert!(matches!(error, RepositoryError::Outdated(_)));
 
         let mut oversized = std::io::Cursor::new(b"abcde");
         let mut written = Vec::new();
@@ -140,7 +140,7 @@ mod sync_control_tests {
             |_| Ok(()),
         )
         .unwrap_err();
-        assert!(matches!(error, RepositoryError::TooLarge));
+        assert!(matches!(error, RepositoryError::Outdated(_)));
     }
 
     #[test]

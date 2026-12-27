@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::vec2;
+use eframe::egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use stepoff::ui::App;
 
@@ -45,8 +45,31 @@ pub fn settle(harness: &mut Harness<App>) {
     }
 }
 
-pub fn click(harness: &mut Harness<App>, label: &str) {
+pub fn click(harness: &mut Harness<'static, App>, label: &str) {
+    wait_for(harness, label);
     harness.get_by_label(label).click();
+    settle(harness);
+}
+
+/// Drags with the mouse, with a screenshot before letting go.
+pub fn drag(harness: &mut Harness<App>, from: Pos2, to: Pos2, name: &str) {
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness.input_mut().events.push(Event::PointerMoved(from));
+    harness.step();
+    harness.input_mut().events.push(button(from, true));
+    harness.step();
+    for pos in [from.lerp(to, 0.5), to] {
+        harness.input_mut().events.push(Event::PointerMoved(pos));
+        harness.step();
+    }
+    harness.step();
+    shot(harness, name);
+    harness.input_mut().events.push(button(to, false));
     settle(harness);
 }
 

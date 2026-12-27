@@ -440,7 +440,7 @@ impl App {
         });
         let ids = addons.iter().map(|addon| addon.id.clone());
         let ids = ids.collect::<Vec<_>>();
-        drag_addons(ui, &response, name, &ids);
+        drag_row(ui, &response, name, DraggedAddons(ids.clone()));
         if response.clicked() {
             toggle(&mut self.addons.open_sources, key);
         }
@@ -519,7 +519,12 @@ impl App {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, addon_name(addon))
         });
         let ids = std::slice::from_ref(&addon.id);
-        drag_addons(ui, &response, addon_name(addon), ids);
+        drag_row(
+            ui,
+            &response,
+            addon_name(addon),
+            DraggedAddons(ids.to_vec()),
+        );
         if response.clicked() || response.secondary_clicked() {
             self.addons.selected = Some(addon.id.clone());
         }
@@ -1049,12 +1054,17 @@ pub(super) fn folder_keys(addon: &DiscoveredAddon) -> Vec<String> {
         .collect()
 }
 
-/// Lets a row be dragged onto a group, with `name` at the pointer.
-fn drag_addons(ui: &Ui, response: &egui::Response, name: &str, addons: &[String]) {
+/// Lets a row be dragged, with `name` at the pointer.
+pub(super) fn drag_row<T: Send + Sync + 'static>(
+    ui: &Ui,
+    response: &egui::Response,
+    name: &str,
+    payload: T,
+) {
     if !response.dragged() && !response.drag_started() {
         return;
     }
-    response.dnd_set_drag_payload(DraggedAddons(addons.to_vec()));
+    response.dnd_set_drag_payload(payload);
     if let Some(pointer) = ui.ctx().pointer_interact_pos() {
         let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("dragged-addon"));
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);

@@ -4,7 +4,7 @@ mod common;
 
 use std::{fs, path::Path};
 
-use common::{click, settle, shot, wait_for};
+use common::{click, drag, settle, shot, wait_for};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::kittest::Queryable;
 use stepoff::{addon_groups, launch_selection};
@@ -168,6 +168,21 @@ fn loads_settings_and_edits_them() {
     click(&mut harness, "Priority 3 @ACRE2");
     click(&mut harness, "Load first");
     assert_eq!(modline(), [&*ids[2], &*ids[0], &*ids[1], &*ids[3]]);
+    // Dragged to just below the last row, then back up between two others.
+    let middle = |harness: &egui_kittest::Harness<stepoff::ui::App>, label: &str| {
+        harness.get_by_label(label).rect().center()
+    };
+    for (from, to, order) in [
+        ("Priority 1 @ACRE2", "Priority 4", [0, 1, 3, 2]),
+        ("Priority 4 @ACRE2", "Priority 2", [0, 2, 1, 3]),
+    ] {
+        let start = middle(&harness, from);
+        let row = harness.get_by_label_contains(to).rect();
+        let down = to == "Priority 4";
+        let end = row.center() + vec2(0.0, if down { 15.0 } else { -15.0 });
+        drag(&mut harness, start, end, "addon-options-drag");
+        assert_eq!(modline(), order.map(|index| ids[index].as_str()));
+    }
     shot(&mut harness, "addon-options");
 
     click(&mut harness, "Launcher Options");

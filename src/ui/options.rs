@@ -2,15 +2,21 @@
 
 use std::path::Path;
 
-use eframe::egui::{Align, Color32, Rect, Sense, Ui, pos2};
+use eframe::egui::{Align, Color32, DragAndDrop, Rect, Sense, Ui, pos2, vec2};
 
 use super::{
     App, FolderTarget,
-    addons::{empty, panes, plain_path},
+    addons::{drag_row, empty, panes, plain_path},
     dialogs::{Confirm, Dialog},
     kit::{self, Font, rect},
 };
 use crate::sources::{self, AddonSource, SourceKind, SourceStatus};
+
+/// Height of a row in the load order.
+const PRIORITY: f32 = 46.0;
+
+/// An addon dragged to another place in the load order.
+struct DraggedPriority(String);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -361,9 +367,7 @@ impl App {
             target = selected.map(|index| index + 1);
         }
         if let Some((from, to)) = selected.zip(target) {
-            let mut selection = self.selection.clone();
-            selection.prioritize(&self.groups, from, to);
-            self.save_selection(selection);
+            self.prioritize(from, to);
         }
 
         let columns = rect(pane.left(), pane.top() + 48.0, pane.width(), 30.0);
@@ -403,17 +407,20 @@ impl App {
                 "Activate an addon group on the Addons tab.",
             );
         }
+        let mut dropped = None;
         kit::scroll(ui, list, "priorities", |ui| {
+            let top = ui.cursor().top();
             for (index, id) in self.modline.iter().enumerate() {
                 let active = selected == Some(index);
-                let (row, response) = kit::row(ui, 46.0, Sense::click());
-                if response.clicked() {
+                let (row, response) = kit::row(ui, PRIORITY, Sense::click_and_drag());
+                if response.clicked() || response.drag_started() {
                     self.addon_options.addon = Some(id.clone());
                 }
+                let label = self.addon_label(id);
+                drag_row(ui, &response, &label, DraggedPriority(id.clone()));
                 if !ui.is_rect_visible(row) {
                     continue;
                 }
-                let label = self.addon_label(id);
                 response.widget_info(|| {
                     eframe::egui::WidgetInfo::labeled(
                         eframe::egui::WidgetType::Button,
@@ -481,7 +488,11 @@ impl App {
                     Align::Max,
                 );
             }
+            dropped = self.priority_drop(ui, list, top);
         });
+        if let Some((from, to)) = dropped {
+            self.prioritize(from, to);
+        }
         let footer = Rect::from_min_max(
             pos2(pane.left() + 16.0, pane.bottom() - 36.0),
             pos2(pane.right() - 16.0, pane.bottom()),
@@ -489,7 +500,7 @@ impl App {
         kit::text(
             ui,
             footer,
-            "Higher priority addons appear earlier in -mod= launch arguments",
+            "Drag to reorder. Addons at the top come first in -mod=",
             Font::Regular.id(11.0),
             kit::colors().muted,
             Align::Min,
@@ -502,5 +513,47 @@ impl App {
             kit::colors().accent,
             Align::Max,
         );
+    }
+
+    fn prioritize(&mut self, from: usize, to: usize) {
+        let mut selection = self.selection.clone();
+        selection.prioritize(&self.groups, from, to);
+        self.save_selection(selection);
+    }
+
+    /// Shows where a dragged addon would land in the load order, whose first row
+    /// is at `top`, and returns the move once it is dropped.
+    fn priority_drop(&self, ui: &Ui, list: Rect, top: f32) -> Option<(usize, usize)> {
+        let dragged = DragAndDrop::payload::<DraggedPriority>(ui.ctx())?;
+        let pointer = ui.ctx().pointer_interact_pos()?;
+        if !list.contains(pointer) {
+            return None;
+        }
+        // Near an edge, go on to the rows beyond it.
+        let edge = PRIORITY / 2.0;
+        let beyond =
+            (list.top() + edge - pointer.y).max(0.0) - (pointer.y - list.bottom() + edge).max(0.0);
+        if beyond != 0.0 {
+            let step = beyond * 20.0 * ui.input(|input| input.stable_dt.min(0.1));
+            ui.scroll_with_delta(vec2(0.0, step));
+            ui.ctx().request_repaint();
+        }
+        let from = self.modline.iter().position(|id| *id == dragged.0)?;
+        // The gap between two rows that is closest to the pointer.
+        let gap = ((pointer.y - top) / PRIORITY).round().max(0.0) as usize;
+        let gap = gap.min(self.modline.len());
+        let to = if gap > from { gap - 1 } else { gap };
+        if to == from {
+            return None;
+        }
+        let line = rect(
+            list.left(),
+            (top + gap as f32 * PRIORITY - 1.0).max(list.top()),
+            list.width(),
+            2.0,
+        );
+        kit::fill(ui, line, kit::colors().accent);
+        ui.input(|input| input.pointer.any_released())
+            .then_some((from, to))
     }
 }

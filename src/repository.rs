@@ -72,6 +72,11 @@ pub enum RepositoryError {
     Local(String),
     #[error("synchronization failed: {0}")]
     Sync(String),
+    #[error("the server does not have {0}")]
+    NotFound(String),
+    /// The server lacks a file of its own list or has another version of it.
+    #[error("the file list is out of date; ask its admin to rebuild it ({0})")]
+    Outdated(String),
     #[error("synchronization stopped")]
     Cancelled,
 }
