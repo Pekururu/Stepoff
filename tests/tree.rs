@@ -51,4 +51,20 @@ fn shows_addons_in_their_folders() {
     settle(&mut app);
     assert_eq!(addon_groups::list().unwrap()[0].addon_ids.len(), 3);
     shot(&mut app, "addons-folder-added");
+
+    // The last group can go as well, and stays away after a restart.
+    let group = app
+        .get_all_by_label("Default")
+        .find(|item| item.rect().left() > 640.0 && item.rect().top() < 700.0);
+    group.unwrap().click_secondary();
+    settle(&mut app);
+    click(&mut app, "Delete");
+    click(&mut app, "Remove");
+    assert!(addon_groups::list().unwrap().is_empty());
+    shot(&mut app, "addons-no-groups");
+    drop(app);
+    app = start();
+    settle(&mut app);
+    app.get_by_label("Select All");
+    assert!(addon_groups::list().unwrap().is_empty());
 }

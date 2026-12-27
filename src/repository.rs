@@ -68,7 +68,7 @@ pub enum RepositoryError {
     Transfer(String),
     #[error("repository contains an unsafe path component: {0}")]
     UnsafePath(String),
-    #[error("could not inspect local addon files: {0}")]
+    #[error("the download folder cannot be used: {0}")]
     Local(String),
     #[error("synchronization failed: {0}")]
     Sync(String),

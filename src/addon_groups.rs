@@ -22,26 +22,27 @@ pub struct AddonGroup {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AddonGroupsConfig {
-    #[serde(default)]
-    groups: Vec<AddonGroup>,
+    /// `None` before anything was saved. The user may delete every group.
+    groups: Option<Vec<AddonGroup>>,
 }
 
 pub fn list() -> Result<Vec<AddonGroup>, String> {
-    let groups = load()?.groups;
-    if groups.is_empty() {
+    let Some(groups) = load()?.groups else {
         return Ok(vec![default_group()]);
-    }
+    };
     validate(&groups)?;
     Ok(groups)
 }
 
 pub fn save(groups: Vec<AddonGroup>) -> Result<Vec<AddonGroup>, String> {
     validate(&groups)?;
-    let config = AddonGroupsConfig { groups };
+    let config = AddonGroupsConfig {
+        groups: Some(groups),
+    };
     let path = config_path()?;
     let _lock = crate::persistence::lock(&path)?;
     crate::persistence::save(&path, &config)?;
-    Ok(config.groups)
+    Ok(config.groups.unwrap_or_default())
 }
 
 fn load() -> Result<AddonGroupsConfig, String> {
@@ -49,9 +50,6 @@ fn load() -> Result<AddonGroupsConfig, String> {
 }
 
 fn validate(groups: &[AddonGroup]) -> Result<(), String> {
-    if groups.is_empty() {
-        return Err("at least one addon group is required".into());
-    }
     if groups.len() > 200 {
         return Err("no more than 200 addon groups may be saved".into());
     }
