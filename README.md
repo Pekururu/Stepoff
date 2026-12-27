@@ -29,7 +29,7 @@ current user, without admin rights.
 does the work behind them. If that window cannot open, Inno Setup's own wizard
 appears. `/VERYSILENT` installs without any window. Before a release, raise the
 version in `Cargo.toml` and put up to three lines in `packaging/whats-new.txt`;
-the update screen shows them.
+as `Name: explanation`; the installer and the launcher show them after an update.
 
 ## Linux
 

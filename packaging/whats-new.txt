@@ -1,3 +1,3 @@
-Faster syncing, with the download speed shown
-Launcher profiles
-Server status and repository servers
+Faster syncing: The download speed is shown while it runs.
+Launcher profiles: Switch groups, server and options together.
+Server status: See ping, players and mission before joining.

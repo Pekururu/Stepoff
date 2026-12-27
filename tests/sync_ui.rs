@@ -141,6 +141,7 @@ fn repository_is_added_checked_and_downloaded() {
     });
 
     let mut harness = common::start();
+    click(&mut harness, "Skip");
     click(&mut harness, "Repositories");
     click(&mut harness, "Add Repo");
     for (label, value) in [

@@ -10,9 +10,12 @@ use super::{
     new_id,
     presets::Missing,
     profiles::ProfileForm,
-    server_label,
+    server_label, trail,
+    welcome::side_title,
 };
-use crate::{addon_groups::AddonGroup, launcher_options::SavedServer, sources};
+use crate::{
+    addon_groups::AddonGroup, game_launch::LaunchStep, launcher_options::SavedServer, sources,
+};
 
 pub(super) enum Dialog {
     Group(GroupForm),
@@ -25,6 +28,7 @@ pub(super) enum Dialog {
     /// Files a repository no longer has, by repository ID.
     Leftovers(String),
     Confirm(Confirm),
+    News,
 }
 
 #[derive(Default)]
@@ -91,6 +95,7 @@ enum Jump {
 }
 
 pub(super) struct Launch {
+    pub step: LaunchStep,
     result: Option<Result<(), String>>,
     finished: f64,
 }
@@ -98,6 +103,7 @@ pub(super) struct Launch {
 impl Launch {
     pub fn new() -> Self {
         Self {
+            step: LaunchStep::Mods,
             result: None,
             finished: 0.0,
         }
@@ -125,6 +131,7 @@ impl App {
                 Dialog::Missing(missing) => missing_dialog(ctx, missing),
                 Dialog::Leftovers(id) => self.leftovers_dialog(ctx, id),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
+                Dialog::News => self.news_dialog(ctx),
             };
             // An action inside the dialog may have opened the next one.
             if self.dialog.is_none() {
@@ -136,6 +143,13 @@ impl App {
         }
         if let Some(launch) = self.launch.take() {
             self.launch = self.launch_dialog(ctx, launch);
+        }
+        if self.dialog.is_none()
+            && self.palette.is_none()
+            && self.launch.is_none()
+            && self.first_start()
+        {
+            self.welcome_dialog(ctx);
         }
     }
 
@@ -161,7 +175,7 @@ impl App {
             answer = buttons(
                 ui,
                 area,
-                "Save",
+                kit::button("Save").primary(),
                 !name.is_empty() && !taken,
                 taken.then_some("Another group has this name"),
             );
@@ -221,7 +235,7 @@ impl App {
             answer = buttons(
                 ui,
                 area,
-                "Save",
+                kit::button("Save").primary(),
                 !form.name.trim().is_empty() && !form.address.trim().is_empty(),
                 form.error.as_deref(),
             );
@@ -294,7 +308,13 @@ impl App {
                 && !form.url.trim().is_empty()
                 && Path::new(form.destination.trim()).is_absolute();
             let label = if form.busy { "Connecting…" } else { "Add" };
-            answer = buttons(ui, area, label, ready, form.error.as_deref());
+            answer = buttons(
+                ui,
+                area,
+                kit::button(label).primary(),
+                ready,
+                form.error.as_deref(),
+            );
         });
         if browse {
             self.pick_folder(FolderTarget::Repository, "Select the download folder");
@@ -320,7 +340,12 @@ impl App {
         let repositories = self.repositories.modsets();
         let mut apply = None;
         let mut close = false;
-        let closed = kit::modal(ctx, "modsets", vec2(560.0, 440.0), |ui, area| {
+        let list: f32 = repositories
+            .iter()
+            .map(|(_, modsets)| 34.0 + 44.0 * modsets.as_ref().map_or(0, Vec::len) as f32)
+            .sum();
+        let height = kit::dialog_height(140.0, list.max(80.0), 440.0);
+        let closed = kit::modal(ctx, "modsets", vec2(560.0, height), |ui, area| {
             let y = title_row(ui, area, "Repository modsets");
             kit::text(
                 ui,
@@ -465,8 +490,8 @@ impl App {
         };
         let accept = match &confirm {
             #[cfg(target_os = "linux")]
-            Confirm::Linux(_) => "Continue",
-            _ => "Remove",
+            Confirm::Linux(_) => kit::button("Continue").primary(),
+            _ => kit::button("Remove").danger(),
         };
         let mut answer = Answer::Open;
         let closed = kit::modal(ctx, "confirm", vec2(440.0, 176.0), |ui, area| {
@@ -728,77 +753,33 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         let failed = matches!(launch.result, Some(Err(_)));
+        let started = matches!(launch.result, Some(Ok(())));
         let mut close = false;
-        kit::modal(ctx, "launch", vec2(560.0, 330.0), |ui, area| {
-            let left = area.left() + 28.0;
-            kit::icon(
+        kit::modal(ctx, "launch", vec2(640.0, trail::SIZE.y), |ui, area| {
+            let lit = if started {
+                trail::STEPS
+            } else {
+                launch.step as usize + 1
+            };
+            let left = self.trail_side(ui, area, lit);
+            let width = area.right() - 32.0 - left;
+            side_title(
                 ui,
-                rect(left, area.top() + 28.0, 34.0, 34.0),
-                "stepoff",
-                kit::TEXT,
-            );
-            kit::text(
-                ui,
-                rect(left + 44.0, area.top() + 24.0, 440.0, 24.0),
+                area,
                 match &launch.result {
-                    None => "Launching Arma 3 (x64)",
+                    None => "Launching Arma 3",
                     Some(Ok(())) => "Arma 3 is starting",
                     Some(Err(_)) => "Arma 3 did not start",
                 },
-                Font::Bold.id(18.0),
-                kit::TEXT,
-                Align::Min,
+                &self
+                    .server()
+                    .map_or_else(|| "To the main menu".into(), server_label),
             );
-            kit::text(
-                ui,
-                rect(left + 44.0, area.top() + 50.0, 440.0, 18.0),
-                &self.server().map_or_else(
-                    || "Target: main menu".into(),
-                    |server| format!("Target: {}", server_label(server)),
-                ),
-                Font::Regular.id(11.5),
-                kit::SECONDARY,
-                Align::Min,
-            );
-            let row = |index: f32| {
-                rect(
-                    left,
-                    area.top() + 96.0 + index * 50.0,
-                    area.width() - 56.0,
-                    44.0,
-                )
-            };
-            let mods = row(0.0);
-            kit::icon(
-                ui,
-                kit::inset(mods, 17.0, 12.0, 12.0),
-                "list-view",
-                kit::SECONDARY,
-            );
-            kit::text(
-                ui,
-                kit::inset(mods, 44.0, 260.0, 44.0),
-                "Load order",
-                Font::Medium.id(12.5),
-                kit::TEXT,
-                Align::Min,
-            );
-            kit::text(
-                ui,
-                kit::inset_right(mods, 14.0, 200.0, 44.0),
-                &format!(
-                    "{} · {}",
-                    kit::count(self.modline.len(), "mod"),
-                    kit::bytes(self.total_size(&self.modline))
-                ),
-                Font::Mono.id(11.0),
-                kit::TEXT,
-                Align::Max,
-            );
-            let state = row(1.0);
             if let Some(Err(error)) = &launch.result {
-                let message =
-                    Rect::from_min_max(state.min, pos2(state.right(), area.bottom() - 70.0));
+                let message = Rect::from_min_max(
+                    pos2(left, area.top() + 118.0),
+                    pos2(area.right() - 32.0, area.bottom() - 80.0),
+                );
                 kit::scroll(ui, message, "launch-error", |ui| {
                     ui.add(
                         egui::Label::new(egui::RichText::new(error).size(12.0).color(kit::DANGER))
@@ -807,31 +788,51 @@ impl App {
                     );
                 });
             } else {
-                kit::row_background(ui, state, true, true, false);
-                kit::dot(
-                    ui,
-                    pos2(state.left() + 23.0, state.center().y),
-                    8.0,
-                    kit::ACCENT,
+                let mods = format!(
+                    "{} · {}",
+                    kit::count(self.modline.len(), "mod"),
+                    kit::bytes(self.total_size(&self.modline))
                 );
-                kit::text(
-                    ui,
-                    kit::inset(state, 44.0, 400.0, 44.0),
-                    if launch.running() {
-                        "Checking addons and starting the game…"
+                let steps = [
+                    (LaunchStep::Mods, "Check mods", mods.as_str()),
+                    (LaunchStep::Steam, "Get Steam ready", ""),
+                    (LaunchStep::Game, "Start Arma 3", ""),
+                ];
+                for (index, (step, name, detail)) in steps.into_iter().enumerate() {
+                    let row = rect(left, area.top() + 118.0 + index as f32 * 44.0, width, 40.0);
+                    let done = started || step < launch.step;
+                    let now = !done && step == launch.step;
+                    if now {
+                        kit::row_background(ui, row, true, true, false);
+                    }
+                    if done {
+                        kit::icon(ui, kit::inset(row, 12.0, 14.0, 14.0), "check", kit::TEXT);
                     } else {
-                        "Game process is running"
-                    },
-                    Font::Semi.id(12.5),
-                    kit::TEXT,
-                    Align::Min,
-                );
-                let done = (!launch.running()).then_some(1.0);
-                kit::progress(
-                    ui,
-                    rect(left, state.bottom() + 24.0, state.width(), 6.0),
-                    done,
-                );
+                        let color = if now { kit::ACCENT } else { kit::BORDER };
+                        kit::dot(ui, pos2(row.left() + 19.0, row.center().y), 8.0, color);
+                    }
+                    let (font, color) = match (now, done) {
+                        (true, _) => (Font::Semi, kit::TEXT),
+                        (_, true) => (Font::Medium, kit::TEXT),
+                        _ => (Font::Medium, kit::MUTED),
+                    };
+                    kit::text(
+                        ui,
+                        kit::inset(row, 38.0, 170.0, 40.0),
+                        name,
+                        font.id(12.0),
+                        color,
+                        Align::Min,
+                    );
+                    kit::text(
+                        ui,
+                        kit::inset_right(row, 12.0, 150.0, 40.0),
+                        detail,
+                        Font::Mono.id(11.0),
+                        kit::SECONDARY,
+                        Align::Max,
+                    );
+                }
             }
             // Once the process is being created there is nothing safe to
             // cancel, so the button only dismisses this window.
@@ -839,7 +840,7 @@ impl App {
             if kit::button(label)
                 .show(
                     ui,
-                    rect(area.right() - 156.0, area.bottom() - 51.0, 128.0, 34.0),
+                    rect(area.right() - 132.0, area.bottom() - 64.0, 100.0, 36.0),
                 )
                 .clicked()
             {
@@ -847,7 +848,7 @@ impl App {
             }
             if failed
                 && kit::button("Open log folder")
-                    .show(ui, rect(left, area.bottom() - 51.0, 140.0, 34.0))
+                    .show(ui, rect(left, area.bottom() - 64.0, 140.0, 36.0))
                     .clicked()
             {
                 close = true;
@@ -870,7 +871,8 @@ pub(super) enum Answer {
 /// Paints the title; returns where the content below it starts.
 fn missing_dialog(ctx: &Context, missing: Missing) -> Option<Dialog> {
     let mut close = false;
-    let closed = kit::modal(ctx, "missing", vec2(560.0, 440.0), |ui, area| {
+    let height = kit::dialog_height(150.0, 40.0 * missing.items.len() as f32, 440.0);
+    let closed = kit::modal(ctx, "missing", vec2(560.0, height), |ui, area| {
         let count = kit::count(missing.items.len(), "addon");
         let y = title_row(ui, area, &format!("{count} not found"));
         kit::paragraph(
@@ -986,7 +988,7 @@ pub(super) fn field(
 pub(super) fn buttons(
     ui: &Ui,
     area: Rect,
-    accept: &str,
+    accept: kit::Button,
     enabled: bool,
     error: Option<&str>,
 ) -> Answer {
@@ -1004,8 +1006,7 @@ pub(super) fn buttons(
         ui.interact(message, ui.id().with("form-error"), Sense::hover())
             .on_hover_text(error);
     }
-    let accepted = kit::button(accept)
-        .primary()
+    let accepted = accept
         .enabled(enabled)
         .show(ui, rect(area.right() - 124.0, y, 100.0, 34.0))
         .clicked();

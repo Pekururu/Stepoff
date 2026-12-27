@@ -7,29 +7,25 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, Sender},
-    },
+    sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
 
 use eframe::egui::{
-    self, Align, Color32, ColorImage, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui,
-    ViewportCommand, WidgetInfo, WidgetType, pos2,
+    self, Align, Rect, Sense, Stroke, StrokeKind, Ui, ViewportCommand, WidgetInfo, WidgetType, pos2,
 };
 
-use super::kit::{self, Font, rect};
+use super::{
+    kit::{self, Font, rect},
+    trail::{self, STEPS, Trail},
+};
 
 pub const SIZE: [f32; 2] = [640.0, 400.0];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const WHATS_NEW: &str = include_str!("../../packaging/whats-new.txt");
-const PANEL: f32 = 232.0;
 const LEFT: f32 = 264.0;
 const WIDTH: f32 = 344.0;
 const RIGHT: f32 = LEFT + WIDTH;
 const BUTTONS: f32 = 336.0;
-const STEPS: usize = 5;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// What the command line asks for. Anything else starts the launcher.
@@ -210,8 +206,7 @@ pub struct Setup {
     temp: tempfile::TempDir,
     sender: Sender<Event>,
     events: Receiver<Event>,
-    backdrop: TextureHandle,
-    steps: Vec<[Arc<[u8]>; 2]>,
+    trail: Trail,
     ctx: egui::Context,
 }
 
@@ -241,14 +236,6 @@ impl Setup {
         installed: Option<String>,
     ) -> io::Result<Self> {
         kit::install(ctx);
-        let picture = eframe::icon_data::from_png_bytes(include_bytes!(
-            "../../assets/logo/installer-backdrop.png"
-        ))
-        .expect("valid backdrop");
-        let picture = ColorImage::from_rgba_unmultiplied(
-            [picture.width as usize, picture.height as usize],
-            &picture.rgba,
-        );
         let (sender, events) = mpsc::channel();
         Ok(Self {
             setup,
@@ -265,8 +252,7 @@ impl Setup {
                 .tempdir()?,
             sender,
             events,
-            backdrop: ctx.load_texture("backdrop", picture, egui::TextureOptions::LINEAR),
-            steps: trail(),
+            trail: Trail::new(ctx),
             ctx: ctx.clone(),
         })
     }
@@ -390,7 +376,7 @@ impl Setup {
                 if drag.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
-                self.trail(ui);
+                self.show_trail(ui);
                 window_buttons(ui, !working);
                 match &self.page {
                     Page::Ask => self.ask(ui),
@@ -411,11 +397,7 @@ impl Setup {
 
     /// The prints on the left double as progress: they light up while
     /// installing and go out while uninstalling.
-    fn trail(&self, ui: &Ui) {
-        let panel = rect(0.0, 0.0, PANEL, SIZE[1]);
-        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter()
-            .image(self.backdrop.id(), panel, whole, Color32::WHITE);
+    fn show_trail(&self, ui: &Ui) {
         let uninstall = self.job == Job::Uninstall;
         let lit = match &self.page {
             Page::Installed(_) => STEPS,
@@ -427,25 +409,8 @@ impl Setup {
             _ if uninstall => STEPS,
             _ => 1,
         };
-        for (index, [on, off]) in self.steps.iter().enumerate() {
-            let id = ui.id().with(("step", index));
-            let light = ui.ctx().animate_bool_with_time(id, index < lit, 0.35);
-            for (name, svg, tint) in [
-                ("off", off, Color32::from_white_alpha(56)),
-                ("on", on, Color32::WHITE),
-            ] {
-                let share = if name == "on" { light } else { 1.0 - light };
-                if share > 0.0 {
-                    egui::Image::from_bytes(
-                        format!("bytes://trail/{index}-{name}.svg"),
-                        svg.clone(),
-                    )
-                    .tint(tint.gamma_multiply(share))
-                    .fit_to_exact_size(panel.size())
-                    .paint_at(ui, panel);
-                }
-            }
-        }
+        self.trail
+            .show(ui, Rect::from_min_size(pos2(0.0, 0.0), trail::SIZE), lit);
     }
 
     fn ask(&mut self, ui: &mut Ui) {
@@ -514,7 +479,7 @@ impl Setup {
         );
         if !older {
             kit::subheading(ui, rect(LEFT, 176.0, WIDTH, 14.0), "WHAT'S NEW");
-            for (index, news) in WHATS_NEW.lines().take(3).enumerate() {
+            for (index, news) in super::welcome::news().map(|(name, _)| name).enumerate() {
                 let y = 196.0 + index as f32 * 22.0;
                 kit::dot(ui, pos2(LEFT + 4.5, y + 10.0), 5.0, kit::ACCENT);
                 body(ui, rect(LEFT + 18.0, y, WIDTH - 18.0, 20.0), news);
@@ -927,27 +892,6 @@ fn secondary(ui: &Ui, label: &str) -> bool {
     kit::button(label)
         .show(ui, rect(RIGHT - 256.0, BUTTONS, 100.0, 36.0))
         .clicked()
-}
-
-/// Every print of the trail as its own picture: lit, and white for tinting.
-fn trail() -> Vec<[Arc<[u8]>; 2]> {
-    let source = include_str!("../../assets/logo/installer-trail.svg");
-    let colors = regex::Regex::new("#[0-9a-f]{6}").expect("valid colour regex");
-    (1..=STEPS)
-        .map(|step| {
-            let start = source
-                .find(&format!("<g id=\"Step_{step}\""))
-                .expect("a group for every print");
-            let end = start + source[start..].find("</g>").expect("closed group") + 4;
-            let lit = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{PANEL}\" height=\"{0}\" viewBox=\"0 0 {PANEL} {0}\">{1}</svg>",
-                SIZE[1],
-                &source[start..end]
-            );
-            let white = colors.replace_all(&lit, "#ffffff").into_owned();
-            [lit, white].map(|svg| Arc::from(svg.as_bytes()))
-        })
-        .collect()
 }
 
 /// `/NAME=value` as one argument; paths need not be valid Unicode.

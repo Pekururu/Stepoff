@@ -19,6 +19,7 @@ pub const DANGER: Color32 = Color32::from_rgb(0xd6, 0x6b, 0x65);
 const HOVER: Color32 = Color32::from_rgb(0x38, 0x3f, 0x42);
 const ROW_HOVER: Color32 = Color32::from_rgb(0x26, 0x2b, 0x2d);
 const ACCENT_HOVER: Color32 = Color32::from_rgb(0xff, 0xc4, 0x6b);
+const DANGER_HOVER: Color32 = Color32::from_rgb(0xe3, 0x83, 0x7e);
 const RADIUS: CornerRadius = CornerRadius::same(2);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -358,6 +359,7 @@ pub struct Button<'a> {
     label: &'a str,
     icon: Option<&'static str>,
     primary: bool,
+    danger: bool,
     enabled: bool,
     icon_only: bool,
     size: f32,
@@ -369,6 +371,7 @@ pub fn button(label: &str) -> Button<'_> {
         label,
         icon: None,
         primary: false,
+        danger: false,
         enabled: true,
         icon_only: false,
         size: 12.0,
@@ -394,6 +397,11 @@ impl Button<'_> {
         self.primary = true;
         self
     }
+    /// For what cannot be undone: a primary button in red.
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self.primary()
+    }
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -417,6 +425,8 @@ impl Button<'_> {
             ui,
             rect,
             match (primary, hot) {
+                (true, true) if self.danger => DANGER_HOVER,
+                (true, false) if self.danger => DANGER,
                 (true, true) => ACCENT_HOVER,
                 (true, false) => ACCENT,
                 (false, true) => HOVER,
@@ -726,6 +736,12 @@ pub fn modal(
             content(ui, rect);
         })
         .should_close()
+}
+
+/// Height for a dialog around a list: `rest` for everything else, and as much
+/// of the list as fits in `most`.
+pub fn dialog_height(rest: f32, list: f32, most: f32) -> f32 {
+    (rest + list).min(most)
 }
 
 pub fn bytes(value: u64) -> String {

@@ -11,6 +11,8 @@ mod profiles;
 mod repositories;
 #[cfg(windows)]
 pub mod setup;
+mod trail;
+mod welcome;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -36,8 +38,6 @@ use kit::{Font, rect};
 
 #[cfg(target_os = "linux")]
 const EXTERNAL_APPS: &str = "TeamSpeak and system checks";
-#[cfg(not(target_os = "linux"))]
-const EXTERNAL_APPS: &str = "Apps started together with Arma 3";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -45,13 +45,15 @@ enum Screen {
     AddonOptions,
     LauncherOptions,
     Online,
+    /// Linux only for now: Windows has nothing to show here yet.
+    #[cfg(target_os = "linux")]
     ExternalApps,
     Repositories,
 }
 
 impl Screen {
     /// Label, tab width in the design, search icon and description.
-    const ALL: [(Self, &'static str, f32, &'static str, &'static str); 6] = [
+    const ALL: &'static [(Self, &'static str, f32, &'static str, &'static str)] = &[
         (
             Self::Addons,
             "Addons",
@@ -80,6 +82,7 @@ impl Screen {
             "server",
             "Favorite servers and direct join",
         ),
+        #[cfg(target_os = "linux")]
         (
             Self::ExternalApps,
             "External Apps",
@@ -122,6 +125,7 @@ enum Event {
     Environment(Box<LauncherEnvironment>, Vec<String>),
     Measured(u64, String, Measure),
     MeasureDone(u64),
+    Launching(game_launch::LaunchStep),
     Launched(Result<(), String>),
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
@@ -187,6 +191,11 @@ pub struct App {
     dialog: Option<dialogs::Dialog>,
     palette: Option<dialogs::Palette>,
     launch: Option<dialogs::Launch>,
+    trail: trail::Trail,
+    #[cfg(windows)]
+    painted: Instant,
+    /// First start, and its explanation was not skipped.
+    welcome: bool,
 }
 
 impl App {
@@ -253,6 +262,10 @@ impl App {
             dialog: None,
             palette: None,
             launch: None,
+            trail: trail::Trail::new(ctx),
+            #[cfg(windows)]
+            painted: Instant::now(),
+            welcome: false,
             config_error,
         };
         for group in &app.groups {
@@ -262,8 +275,13 @@ impl App {
         }
         if let Some(error) = app.config_error.clone() {
             app.report(Err(format!("Settings not loaded, saving is off: {error}")));
-        } else if let Some(folder) = imported {
-            app.report(Ok(format!("Imported settings from {}", folder.display())));
+        } else if imported.is_some() {
+            app.report(Ok("Armasync settings imported".into()));
+        }
+        match welcome::start() {
+            welcome::Start::First => app.welcome = true,
+            welcome::Start::Updated => app.dialog = Some(dialogs::Dialog::News),
+            welcome::Start::Usual => {}
         }
         app.scan();
         if check_on_start {
@@ -417,6 +435,11 @@ impl App {
                 Event::Environment(environment, allocators) => {
                     self.options.environment = *environment;
                     self.allocators = allocators;
+                }
+                Event::Launching(step) => {
+                    if let Some(launch) = &mut self.launch {
+                        launch.step = step;
+                    }
                 }
                 Event::Launched(result) => {
                     let started = result.is_ok();
@@ -599,7 +622,8 @@ impl App {
         let profile = self.selection.player_profile.clone();
         let worker = self.worker.clone();
         std::thread::spawn(move || {
-            let result = game_launch::launch(addons, server, profile).map(|_| ());
+            let on_step = |step| worker.send(Event::Launching(step));
+            let result = game_launch::launch(addons, server, profile, on_step).map(|_| ());
             worker.send(Event::Launched(result));
         });
     }
@@ -617,8 +641,9 @@ impl App {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
         kit::icon(ui, rect(18.0, 12.0, 32.0, 32.0), "stepoff", kit::TEXT);
+        let updates = self.repositories.update_count();
         let mut x = 68.0;
-        for (screen, label, width, ..) in Screen::ALL {
+        for &(screen, label, width, ..) in Screen::ALL {
             if kit::tab(
                 ui,
                 rect(x, 10.0, width, 36.0),
@@ -628,11 +653,23 @@ impl App {
             ) {
                 self.screen = screen;
             }
+            if screen == Screen::Repositories && updates > 0 {
+                let at = pos2(x + width - 7.0, 19.0);
+                kit::dot(ui, at, 15.0, kit::ACCENT);
+                kit::text(
+                    ui,
+                    Rect::from_center_size(at, egui::vec2(15.0, 15.0)),
+                    &updates.min(9).to_string(),
+                    Font::Bold.id(10.0),
+                    kit::CANVAS,
+                    Align::Center,
+                );
+            }
             x += width;
         }
 
         let right = full.width() - 1280.0;
-        let search = Rect::from_min_max(pos2(656.0, 10.0), pos2(960.0 + right, 46.0));
+        let search = Rect::from_min_max(pos2(x + 16.0, 10.0), pos2(914.0 + right, 46.0));
         kit::fill(ui, search, kit::INPUT);
         let response = ui
             .interact(search, ui.id().with("search"), Sense::click())
@@ -649,8 +686,8 @@ impl App {
         kit::text(
             ui,
             Rect::from_min_max(
-                pos2(686.0, 10.0),
-                pos2((search.right() - 54.0).max(686.0), 46.0),
+                pos2(x + 46.0, 10.0),
+                pos2((search.right() - 54.0).max(x + 46.0), 46.0),
             ),
             "Search addons, groups, servers...",
             Font::Regular.id(11.5),
@@ -669,7 +706,7 @@ impl App {
             self.palette = Some(Default::default());
         }
 
-        self.profile_menu(ui, rect(974.0 + right, 10.0, 104.0, 36.0));
+        self.profile_menu(ui, rect(928.0 + right, 10.0, 150.0, 36.0));
         let tools = kit::icon_button("tools-wrench", "Tools")
             .show(ui, rect(1086.0 + right, 10.0, 34.0, 36.0));
         egui::Popup::menu(&tools).show(|ui| self.tools_menu(ui));
@@ -677,6 +714,9 @@ impl App {
             .show(ui, rect(1124.0 + right, 10.0, 34.0, 36.0));
         egui::Popup::menu(&help).show(|ui| {
             ui.label(format!("Stepoff {}", env!("CARGO_PKG_VERSION")));
+            if ui.button("What's new").clicked() {
+                self.dialog = Some(dialogs::Dialog::News);
+            }
             ui.separator();
             for (keys, action) in [
                 ("Ctrl+K", "Search and jump"),
@@ -739,15 +779,15 @@ impl App {
         );
         kit::text(
             ui,
-            kit::inset(area, 29.0, 50.0, 36.0),
-            current.as_deref().unwrap_or("Default"),
+            kit::inset(area, 29.0, 96.0, 36.0),
+            &format!("Player: {}", current.as_deref().unwrap_or("Default")),
             Font::Medium.id(11.5),
             kit::TEXT,
             Align::Min,
         );
         kit::icon(
             ui,
-            kit::inset(area, 82.0, 12.0, 12.0),
+            kit::inset(area, 128.0, 12.0, 12.0),
             "chevron-down",
             kit::SECONDARY,
         );
@@ -1027,8 +1067,6 @@ impl App {
             ),
             #[cfg(target_os = "linux")]
             Screen::ExternalApps => self.linux_summary(),
-            #[cfg(not(target_os = "linux"))]
-            Screen::ExternalApps => "External apps: none configured".into(),
             Screen::Repositories => self.repository_summary(),
         }
     }
@@ -1064,8 +1102,19 @@ impl App {
     }
 }
 
+/// Shortest time between two frames.
+#[cfg(windows)]
+const FRAME: Duration = Duration::from_millis(4);
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Nothing else limits the frame rate on Windows, see `main.rs`. Without
+        // this, a fast mouse keeps a whole core busy.
+        #[cfg(windows)]
+        {
+            std::thread::sleep(FRAME.saturating_sub(self.painted.elapsed()));
+            self.painted = Instant::now();
+        }
         self.receive();
         self.shortcuts(ctx);
         egui::CentralPanel::default()
@@ -1083,6 +1132,7 @@ impl eframe::App for App {
                     Screen::AddonOptions => self.addon_options_screen(ui, body),
                     Screen::LauncherOptions => self.launcher_options_screen(ui, body),
                     Screen::Online => self.online_screen(ui, body),
+                    #[cfg(target_os = "linux")]
                     Screen::ExternalApps => self.external_apps_screen(ui, body),
                     Screen::Repositories => self.repositories_screen(ui, body),
                 }

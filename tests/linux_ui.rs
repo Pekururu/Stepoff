@@ -83,6 +83,7 @@ fn teamspeak_setup_and_system_checks() {
 
     fs::write(&broken, "").unwrap();
     let mut harness = common::start();
+    click(&mut harness, "Skip");
     click(&mut harness, "External Apps");
     wait_for(&mut harness, "TeamSpeak 3: Not installed");
     wait_for(&mut harness, "Arma 3: Game executable found");

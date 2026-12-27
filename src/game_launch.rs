@@ -35,11 +35,21 @@ pub fn ready() -> Result<crate::steam::ArmaInstallation, String> {
     Ok(installation)
 }
 
+/// What `launch` is working on, in this order.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub enum LaunchStep {
+    Mods,
+    Steam,
+    Game,
+}
+
 pub fn launch(
     addons: Vec<LaunchAddonInput>,
     selected_server_id: Option<String>,
     player_profile: Option<String>,
+    on_step: impl Fn(LaunchStep),
 ) -> Result<ProcessLaunchResult, String> {
+    on_step(LaunchStep::Mods);
     let settings = crate::launcher_options::load()?;
     let installation = ready()?;
     let battleye = uses_battleye(&settings);
@@ -93,6 +103,7 @@ pub fn launch(
         player_profile.as_deref(),
         false,
     )?;
+    on_step(LaunchStep::Steam);
     #[cfg(target_os = "linux")]
     ensure_steam_running()?;
     #[cfg(windows)]
@@ -127,6 +138,7 @@ pub fn launch(
         command.env("SteamAppId", "107410");
         command
     };
+    on_step(LaunchStep::Game);
     let mut child = command
         .args(arguments)
         .current_dir(&installation.game_directory)

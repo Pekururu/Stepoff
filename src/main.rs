@@ -52,6 +52,13 @@ fn run(
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         renderer: eframe::Renderer::Wgpu,
+        // Windows waits for a repaint at every step of a window drag. Waiting for
+        // the screen as well makes the window trail behind the mouse.
+        #[cfg(windows)]
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            present_mode: eframe::wgpu::PresentMode::AutoNoVsync,
+            ..Default::default()
+        },
         viewport,
         centered: !resizable,
         ..Default::default()

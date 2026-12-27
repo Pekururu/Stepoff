@@ -1,4 +1,4 @@
-//! Online and External Apps.
+//! Favorite servers and their status.
 
 use std::collections::HashMap;
 
@@ -33,9 +33,6 @@ impl State {
 fn key(server: &SavedServer) -> String {
     format!("{}:{}", server.address, server.port)
 }
-
-#[cfg(not(target_os = "linux"))]
-const NOT_YET: &str = "Not available yet";
 
 impl App {
     /// Asks every server that has no answer yet.
@@ -381,25 +378,5 @@ impl App {
                 }
             }
         });
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    /// Layout only: the backend cannot start companion apps yet.
-    pub(super) fn external_apps_screen(&mut self, ui: &mut Ui, body: Rect) {
-        let (top, shift) = (body.top(), body.right() - 1260.0);
-        kit::tab(ui, rect(20.0, top, 118.0, 36.0), "All Apps (0)", None, true);
-        kit::button("Add App")
-            .icon("plus")
-            .enabled(false)
-            .show(ui, rect(1154.0 + shift, top, 106.0, 36.0))
-            .on_hover_text(NOT_YET);
-        let pane = Rect::from_min_max(pos2(body.left(), top + 52.0), body.max);
-        kit::fill(ui, pane, kit::SURFACE);
-        empty(
-            ui,
-            pane,
-            "External apps are not available yet",
-            "TeamSpeak, TrackIR and Discord will start together with Arma 3 from here.",
-        );
     }
 }

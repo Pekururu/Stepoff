@@ -198,7 +198,7 @@ impl State {
         self.job.as_ref().is_some_and(|job| job.repository == id)
     }
 
-    fn update_count(&self) -> usize {
+    pub fn update_count(&self) -> usize {
         self.details
             .values()
             .filter(|detail| detail.updates().is_some())
@@ -599,7 +599,12 @@ impl App {
             self.dialog = Some(Dialog::Repository(RepositoryForm::default()));
         }
 
-        let activity = Rect::from_min_max(pos2(body.left(), body.bottom() - 168.0), body.max);
+        let height = if self.repositories.busy() {
+            168.0
+        } else {
+            44.0
+        };
+        let activity = Rect::from_min_max(pos2(body.left(), body.bottom() - height), body.max);
         let list = Rect::from_min_max(
             pos2(body.left(), top + 56.0),
             pos2(body.right(), activity.top() - 16.0),
@@ -799,6 +804,22 @@ impl App {
         egui::Popup::menu(&more).show(|ui| self.repository_menu(ui, saved, &modsets, working));
 
         let mut area = rect(left, top + 146.0, card.width() - 40.0, 40.0);
+        if let Some(job) = self.repositories.job.as_ref().filter(|_| working) {
+            let (title, amount, fraction, _) = describe(&job.progress, job.task);
+            let title = if job.paused { "Paused".into() } else { title };
+            let line = rect(area.left(), area.top(), area.width(), 20.0);
+            let font = Font::Medium.id(12.0);
+            kit::text(ui, line, &title, font, kit::TEXT, Align::Min);
+            let amount = match fraction {
+                Some(done) => format!("{amount}  ·  {:.0}%", done * 100.0),
+                None => amount,
+            };
+            let font = Font::Regular.id(11.5);
+            kit::text(ui, line, &amount, font, kit::SECONDARY, Align::Max);
+            let bar = rect(area.left(), area.top() + 28.0, area.width(), 6.0);
+            kit::progress(ui, bar, fraction);
+            return;
+        }
         let idle = !working && !queued;
         if extras > 0 {
             let button = kit::inset_right(area, 0.0, 170.0, 40.0);
@@ -843,7 +864,8 @@ impl App {
             .as_ref()?
             .extra_files;
         let mut answer = Answer::Open;
-        let closed = kit::modal(ctx, "leftovers", vec2(640.0, 460.0), |ui, area| {
+        let height = kit::dialog_height(158.0, 30.0 * files.len() as f32, 460.0);
+        let closed = kit::modal(ctx, "leftovers", vec2(640.0, height), |ui, area| {
             let total = files.iter().map(|file| file.size).sum();
             let title = format!(
                 "{}  ·  {}",
@@ -891,7 +913,13 @@ impl App {
                     );
                 }
             });
-            answer = buttons(ui, area, "Delete All", !files.is_empty(), None);
+            answer = buttons(
+                ui,
+                area,
+                kit::button("Delete All").danger(),
+                !files.is_empty(),
+                None,
+            );
         });
         match answer {
             Answer::Accept => {
@@ -978,23 +1006,17 @@ impl App {
             ui,
             header,
             &format!(
-                "{}  ·  {} queued",
+                "{}  ·  {}",
                 kit::count(self.repositories.saved.len(), "repository"),
-                self.repositories.queue.len()
+                if self.repositories.busy() {
+                    format!("{} queued", self.repositories.queue.len())
+                } else {
+                    "Nothing running".into()
+                }
             ),
             Align::Max,
         );
-        let line = rect(left, top + 58.0, width, 24.0);
         let Some(job) = &mut self.repositories.job else {
-            kit::text(
-                ui,
-                line,
-                "Nothing running",
-                Font::Medium.id(12.5),
-                kit::MUTED,
-                Align::Min,
-            );
-            kit::progress(ui, rect(left, top + 96.0, width, 6.0), Some(0.0));
             return;
         };
         let name = self

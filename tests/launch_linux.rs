@@ -55,6 +55,7 @@ fn legacy_config_and_proton_launch() {
             addons,
             selection.selected_server_id,
             selection.player_profile,
+            |_| {},
         )
         .unwrap();
         assert!(Path::new(&launch.log_file).is_file());

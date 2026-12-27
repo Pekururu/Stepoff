@@ -138,7 +138,8 @@ impl App {
     pub(super) fn profiles_dialog(&mut self, ctx: &Context) -> Option<Dialog> {
         let profiles = self.current_profiles();
         let (mut switch, mut next, mut close) = (None, None, false);
-        let closed = kit::modal(ctx, "profiles", vec2(600.0, 440.0), |ui, area| {
+        let height = kit::dialog_height(140.0, 54.0 * profiles.profiles.len() as f32, 440.0);
+        let closed = kit::modal(ctx, "profiles", vec2(600.0, height), |ui, area| {
             let y = title_row(ui, area, "Launcher profiles");
             kit::text(
                 ui,
@@ -283,7 +284,7 @@ impl App {
             answer = buttons(
                 ui,
                 area,
-                "Save",
+                kit::button("Save").primary(),
                 named && error.is_none(),
                 error.as_deref().filter(|_| named),
             );

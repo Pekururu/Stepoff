@@ -205,8 +205,6 @@ fn imports_armasync_settings_and_edits_them() {
     shot(&mut harness, "server-dialog");
     click(&mut harness, "Cancel");
 
-    click(&mut harness, "External Apps");
-    shot(&mut harness, "external-apps");
     click(&mut harness, "Repositories");
     shot(&mut harness, "repositories");
 
