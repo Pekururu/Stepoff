@@ -1,56 +1,70 @@
-# Stepoff
+<p align="center">
+  <img src="assets/logo/stepoff-256.png" alt="Stepoff logo" width="160">
+</p>
 
-Arma 3 launcher and arma3sync client for Windows and Linux, in Rust and egui.
-The backend comes from [Armasync](https://github.com/Pekururu/armasync); the
-interface follows `stepoff.figcraft`.
+<h1 align="center">Stepoff</h1>
 
-    cargo run --release
-    cargo test
+<p align="center">Arma 3 launcher and Arma3Sync client.</p>
 
-- `src/ui/kit.rs` holds the design tokens and components; each screen has its
-  own file next to it. Everything else in `src/` is backend without UI code.
-- Settings live in `%LOCALAPPDATA%\stepoff` or `~/.config/stepoff`. Saved
-  passwords are plain text there.
-- **Tools > Look and Feel** changes the colours: `src/look.rs` has the palettes,
-  `kit::colors()` the shades mixed from them.
-- `src/arma3sync.rs` imports repositories, servers, addon groups and profiles
-  from Arma3Sync, both the original and the
-  [fork](https://github.com/vpzbrig21/Arma3Sync). It only reads Arma3Sync's files.
-- Repository folders keep Armasync's `.armasync` state directory, so both apps
-  share its lock and file cache and cannot sync the same folder at once.
-- `STEPOFF_SHOTS=<folder> cargo test` also writes screenshots of the UI.
+<p align="center">
+  <a href="https://github.com/Pekururu/Stepoff/releases/latest"><strong>Download</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Pekururu/Stepoff/issues">Issues and suggestions</a>
+</p>
 
-## Windows installer
+Download your unit's mods, choose what to load and join the server from one window. Stepoff works with existing Arma3Sync repositories, so your unit does not have to change anything.
 
-Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+<p align="center">
+  <img src=".github/assets/stepoff.png" alt="The Addons tab: mods in their folders on the left, addon groups on the right">
+</p>
 
-    cargo build --release --locked
-    ISCC packaging\windows.iss
+## Installation
 
-This writes `dist\stepoff-windows-x86_64-setup.exe`. It installs for the
-current user, without admin rights.
+Download `stepoff-windows-x86_64-setup.exe` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest) and run it. It installs for your own account and needs no admin rights. The installer is not signed, so Windows may show a SmartScreen warning: choose **More info > Run anyway**.
 
-`src/ui/setup.rs` draws the installer and uninstaller windows, and Inno Setup
-does the work behind them. If that window cannot open, Inno Setup's own wizard
-appears. `/VERYSILENT` installs without any window. Before a release, raise the
-version in `Cargo.toml` and put up to three lines in `packaging/whats-new.txt`;
-as `Name: explanation`; the installer and the launcher show them after an update.
+You need Arma 3 on Steam. There is no Linux package yet, but you can [build Stepoff yourself](CONTRIBUTING.md#linux).
 
-## Linux
+## Getting started
 
-Launching and voice setup come from
-[Armasync-Linux](https://github.com/Pekururu/Armasync-Linux). Arma and TeamSpeak
-start through `protontricks-launch` in Arma's own Proton prefix. **External
-Apps** installs TeamSpeak into that prefix and starts it there; ACRE2 and TFAR
-add their own plugin when Arma runs. It also has system checks and logs.
+- **Coming from Arma3Sync?** Choose **Import** on the first start, or **Tools > Import from Arma3Sync** later. This copies your repositories, servers, addon groups and profiles, and leaves Arma3Sync as it was. The original and the [fork](https://github.com/vpzbrig21/Arma3Sync) both work.
+- **New to your unit?** Choose **Add a repository** and paste the address your unit gave you.
+- **Only Workshop mods?** Choose **Use Steam Workshop mods**.
 
-You need Steam with Arma 3 (run once), `protontricks` (not the Flatpak),
-PipeWire with WirePlumber, and `tar` with `zstd` for restore points, which are
-saved in `compatdata/.stepoff-backups`.
+Then tick an addon group, pick a server at the bottom and press **Start Game**.
 
-The Linux workflow tests this with stand-ins for Steam and Proton, and uploads
-screenshots of every screen.
+## Features
 
-## Not built yet
+- **Repositories** check for updates and download only the files that changed. You can pause a download, choose a folder for each repository and delete files your unit no longer uses.
+- **Addons** shows your mods in their folders. Drag a mod or a whole folder onto a group, and tick the groups you want to load.
+- **Modsets** turns the modsets your unit publishes into addon groups. **Import HTML** and **Export HTML** share presets with the official Arma 3 Launcher.
+- **Addon Options** sets which folders are searched and the order in which mods load. Drag to reorder.
+- **Online** shows ping, players and mission before you join.
+- **Launcher Options** covers the startup parameters, with a preview of the full command.
+- **Launcher profiles** switch addon groups, server and options together.
 
-Starting your own external apps, BattlEye on Linux, and a Linux package.
+## Controls
+
+| Action | Result |
+|---|---|
+| Ctrl+K | Search addons, groups and servers. |
+| F5 | Scan your mod folders again. |
+| Drag a mod or folder onto a group | Add it to that group. |
+| Right-click a mod, folder or group | See everything you can do with it. |
+| Drop a preset HTML file on the window | Import it as an addon group. |
+
+## Colors
+
+**Tools > Look and Feel** has the same palettes as [Betterest Inventory](https://github.com/Pekururu/Betterest_Inventory): Amber (default), Olive, Steel, Violet and Mono. You can also make your own from a background, accent and text color.
+
+## Good to know
+
+- **"The file list is out of date"** means the repository's server no longer matches its own list. Its admin has to rebuild it in Arma3Sync.
+- Settings are stored in `%LOCALAPPDATA%\stepoff`. Repository and server passwords are saved there as plain text, so do not share that folder.
+
+## Feedback
+
+Found a problem or have a suggestion? [Open an issue](https://github.com/Pekururu/Stepoff/issues). To work on Stepoff itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[GNU General Public License v3.0](LICENSE). Stepoff is not affiliated with Bohemia Interactive or Arma3Sync.
