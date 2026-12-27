@@ -145,13 +145,6 @@ fn shorten(path: &Path, limit: usize) -> String {
     format!("{start}…{tail}")
 }
 
-fn version_number(version: &str) -> Vec<u32> {
-    version
-        .split('.')
-        .map(|part| part.parse().unwrap_or(0))
-        .collect()
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Job {
     Install,
@@ -448,7 +441,8 @@ impl Setup {
 
     fn ask_update(&mut self, ui: &mut Ui) {
         let installed = self.installed.clone().unwrap_or_default();
-        let older = version_number(VERSION) < version_number(&installed);
+        let older =
+            crate::updates::version_number(VERSION) < crate::updates::version_number(&installed);
         if older {
             title(ui, "Go back a version", "A newer version is installed");
         } else {
@@ -1090,6 +1084,7 @@ mod tests {
 
     #[test]
     fn compares_versions_as_numbers() {
+        use crate::updates::version_number;
         assert!(version_number("0.9.0") < version_number("0.10.0"));
     }
 

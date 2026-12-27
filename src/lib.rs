@@ -20,5 +20,6 @@ pub mod server_query;
 pub mod sources;
 pub mod steam;
 pub mod ui;
+pub mod updates;
 #[cfg(target_os = "linux")]
 pub mod voice;

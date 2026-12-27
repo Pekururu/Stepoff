@@ -22,7 +22,9 @@ Download your unit's mods, choose what to load and join the server from one wind
 
 Download `stepoff-windows-x86_64-setup.exe` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest) and run it. It installs for your own account and needs no admin rights. The installer is not signed, so Windows may show a SmartScreen warning: choose **More info > Run anyway**.
 
-You need Arma 3 on Steam. There is no Linux package yet, but you can [build Stepoff yourself](CONTRIBUTING.md#linux).
+Stepoff asks GitHub for a newer version when it starts. If there is one, press **Update** at the bottom of the window. You can turn this off under **Launcher Options**.
+
+You need Arma 3 on Steam. There is no Linux package yet.
 
 ## Getting started
 
@@ -63,7 +65,7 @@ Then tick an addon group, pick a server at the bottom and press **Start Game**.
 
 ## Feedback
 
-Found a problem or have a suggestion? [Open an issue](https://github.com/Pekururu/Stepoff/issues). To work on Stepoff itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Found a problem, missing a feature or have a suggestion? [Open an issue](https://github.com/Pekururu/Stepoff/issues). Everything is kept there, so have a quick look whether someone else already mentioned it.
 
 ## License
 

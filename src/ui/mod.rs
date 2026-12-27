@@ -36,6 +36,7 @@ use crate::{
     model::{LaunchAddonInput, LaunchAddonKind, LauncherEnvironment, LauncherOptionsView},
     server_query::ServerStatus,
     sources::{self, AddonSource, DiscoveredAddon},
+    updates::{self, Update},
 };
 use kit::{Font, rect};
 
@@ -137,6 +138,9 @@ enum Event {
     MeasureDone(u64),
     Launching(game_launch::LaunchStep),
     Launched(Result<(), String>),
+    Update(Update),
+    /// The installer of the update, ready to run.
+    Updated(Result<PathBuf, String>),
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
     Preset(presets::Event),
@@ -211,6 +215,9 @@ pub struct App {
     /// Where Arma3Sync keeps its settings, once found.
     arma3sync: Option<PathBuf>,
     look: Look,
+    /// A newer Stepoff, and whether it is being downloaded.
+    update: Option<Update>,
+    updating: bool,
 }
 
 impl App {
@@ -282,6 +289,8 @@ impl App {
             welcome: false,
             arma3sync: None,
             look,
+            update: None,
+            updating: false,
             config_error,
         };
         for group in &app.groups {
@@ -309,6 +318,17 @@ impl App {
         app.scan();
         if check_on_start {
             app.check_all();
+        }
+        if app.options.settings.check_for_updates
+            && let Some(address) = updates::address()
+        {
+            let worker = app.worker.clone();
+            std::thread::spawn(move || {
+                // Without a connection there is simply nothing to offer.
+                if let Ok(Some(update)) = updates::find(&address) {
+                    worker.send(Event::Update(update));
+                }
+            });
         }
         app
     }
@@ -484,6 +504,13 @@ impl App {
                             .send_viewport_cmd(ViewportCommand::Close);
                     }
                 }
+                Event::Update(update) => self.update = Some(update),
+                Event::Updated(result) => {
+                    self.updating = false;
+                    if let Err(error) = result.and_then(|setup| self.run_setup(&setup)) {
+                        self.report(Err(format!("Stepoff was not updated: {error}")));
+                    }
+                }
                 Event::Folder(target, Some(path)) => {
                     let path = path.to_string_lossy().into_owned();
                     match target {
@@ -506,6 +533,53 @@ impl App {
                 Event::Linux(event) => self.linux_event(event),
             }
         }
+    }
+
+    /// Why Stepoff cannot be closed for an update right now.
+    fn update_blocker(&self) -> Option<&'static str> {
+        if self.repositories.busy() {
+            Some("Wait until the repositories are done")
+        } else if self.launch.as_ref().is_some_and(dialogs::Launch::running) {
+            Some("Wait until Arma 3 has started")
+        } else {
+            None
+        }
+    }
+
+    fn start_update(&mut self, update: Update) {
+        if !cfg!(windows) {
+            let page = egui::OpenUrl::new_tab(update.page);
+            self.worker.context.open_url(page);
+            return;
+        }
+        self.updating = true;
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            // Tests should not depend on what else is running.
+            let playing =
+                !cfg!(debug_assertions) && game_launch::process_running(game_launch::GAME);
+            let result = if playing {
+                Err("close Arma 3 first".into())
+            } else {
+                updates::download(&update, &std::env::temp_dir().join("stepoff-update"))
+            };
+            worker.send(Event::Updated(result));
+        });
+    }
+
+    /// Opens the installer and makes way for it.
+    fn run_setup(&self, setup: &Path) -> Result<(), String> {
+        // Something may have started during the download.
+        if let Some(blocker) = self.update_blocker() {
+            return Err(blocker.to_lowercase());
+        }
+        std::process::Command::new(setup)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        self.worker
+            .context
+            .send_viewport_cmd(ViewportCommand::Close);
+        Ok(())
     }
 
     /// `None` goes back to the installation Steam reports.
@@ -1018,7 +1092,27 @@ impl App {
     fn footer(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
         let area = rect(20.0, full.bottom() - 32.0, full.width() - 40.0, 32.0);
-        let left = Rect::from_min_max(area.min, pos2(area.right() - 230.0, area.bottom()));
+        let mut left = Rect::from_min_max(area.min, pos2(area.right() - 230.0, area.bottom()));
+        if let Some(update) = self.update.clone() {
+            left.max.x -= 160.0;
+            let label = if self.updating {
+                "Downloading update…".to_owned()
+            } else {
+                format!("Update to {}", update.version)
+            };
+            let blocker = self.update_blocker();
+            let button = kit::button(&label)
+                .primary()
+                .size(11.0)
+                .enabled(!self.updating && blocker.is_none())
+                .show(ui, rect(left.right() + 10.0, area.top() + 5.0, 140.0, 22.0));
+            if button.clicked() {
+                self.start_update(update);
+            }
+            if let Some(blocker) = blocker {
+                button.on_hover_text(blocker);
+            }
+        }
         if let Some(notice) = &self.notice {
             let lifetime = Duration::from_secs(if notice.error { 20 } else { 6 });
             match lifetime.checked_sub(notice.since.elapsed()) {

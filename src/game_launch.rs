@@ -290,7 +290,7 @@ fn ensure_steam_running() -> Result<(), String> {
     Err("Steam did not become ready within 10 seconds".into())
 }
 #[cfg(target_os = "linux")]
-fn process_running(name: &str) -> bool {
+pub(crate) fn process_running(name: &str) -> bool {
     fs::read_dir("/proc")
         .ok()
         .into_iter()
@@ -312,7 +312,7 @@ fn process_running(name: &str) -> bool {
         })
 }
 #[cfg(windows)]
-fn process_running(name: &str) -> bool {
+pub(crate) fn process_running(name: &str) -> bool {
     use std::os::windows::process::CommandExt;
 
     std::process::Command::new("tasklist.exe")
