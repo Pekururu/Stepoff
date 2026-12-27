@@ -15,7 +15,10 @@ type Flag = (
     fn(&mut LauncherSettings) -> &mut bool,
 );
 
-const FLAGS: [Flag; 12] = [
+const FLAGS: [Flag; 14] = [
+    ("Fullscreen", "Arma3.cfg", |s| &mut s.fullscreen),
+    ("Borderless Window", "Arma3.cfg", |s| &mut s.borderless),
+    ("Windowed Mode", "-window", |s| &mut s.windowed),
     ("No Splash Screen", "-noSplash", |s| &mut s.no_splash),
     ("Skip Intro", "-skipIntro", |s| &mut s.skip_intro),
     ("Default World Empty", "-world=empty", |s| {
@@ -23,7 +26,6 @@ const FLAGS: [Flag; 12] = [
     }),
     ("Enable Hyper-Threading", "-enableHT", |s| &mut s.enable_ht),
     ("Use Huge Pages", "-hugePages", |s| &mut s.huge_pages),
-    ("Windowed Mode", "-window", |s| &mut s.windowed),
     ("Show Script Errors", "-showScriptErrors", |s| {
         &mut s.show_script_errors
     }),
@@ -107,7 +109,7 @@ impl App {
         );
 
         kit::subheading(ui, rect(left, top + 166.0, 300.0, 18.0), "RUN PARAMETERS");
-        self.flags(ui, &FLAGS, pane, top + 196.0, 48.0);
+        self.flags(ui, &FLAGS, pane, top + 192.0, 42.0);
         kit::subheading(
             ui,
             rect(left, top + 494.0, 300.0, 18.0),
@@ -151,6 +153,7 @@ impl App {
                 true,
             ) {
                 *value = !*value;
+                settings.keep_one_display_mode(&self.options.settings);
                 self.save_settings(settings);
                 continue;
             }

@@ -161,8 +161,6 @@ fn loads_settings_and_edits_them() {
 
     click(&mut harness, "List");
     shot(&mut harness, "addons-list");
-    click(&mut harness, "DLC");
-    shot(&mut harness, "addons-dlc");
 
     click(&mut harness, "Addon Options");
     click(&mut harness, "Priority 3 @ACRE2");
@@ -194,8 +192,23 @@ fn loads_settings_and_edits_them() {
         click(&mut harness, "Game version");
         click(&mut harness, "Arma 3  (BattlEye)");
     }
-    shot(&mut harness, "launcher-options");
     let settings = || stepoff::launcher_options::view().unwrap();
+    // One display mode at a time, or none.
+    let modes = || {
+        let saved = settings().settings;
+        [saved.fullscreen, saved.borderless, saved.windowed]
+    };
+    for (label, expected) in [
+        ("Fullscreen", [true, false, false]),
+        ("Windowed Mode", [false, false, true]),
+        ("Borderless Window", [false, true, false]),
+    ] {
+        click(&mut harness, label);
+        assert_eq!(modes(), expected);
+    }
+    shot(&mut harness, "launcher-options");
+    click(&mut harness, "Borderless Window");
+    assert_eq!(modes(), [false; 3]);
     assert_eq!(settings().settings.battleye, cfg!(windows));
     let executable = settings().environment.executable.unwrap();
     assert_eq!(

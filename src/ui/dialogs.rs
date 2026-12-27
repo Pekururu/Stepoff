@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Context, Key, Modifiers, Rect, Sense, Ui, pos2, 
 
 use super::{
     App, FolderTarget, Screen, addon_name,
-    addons::folder_keys,
+    addons::{DLC_FOLDER, folder_keys},
     import::Import,
     kit::{self, Font, rect},
     look::LookForm,
@@ -606,6 +606,20 @@ impl App {
                     )
                 }),
         );
+        found.extend(
+            self.dlc
+                .dlcs
+                .iter()
+                .filter(|dlc| hit(&dlc.name))
+                .map(|dlc| {
+                    (
+                        Jump::Addon(dlc.id()),
+                        "tree-view",
+                        dlc.name.clone(),
+                        "DLC".into(),
+                    )
+                }),
+        );
         found
     }
 
@@ -739,6 +753,8 @@ impl App {
                 if let Some(addon) = self.addon(&id) {
                     let folders = folder_keys(addon);
                     self.addons.open_sources.extend(folders);
+                } else {
+                    self.addons.open_sources.insert(DLC_FOLDER.into());
                 }
                 self.addons.reveal(id);
             }

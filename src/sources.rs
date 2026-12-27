@@ -30,6 +30,9 @@ struct StoredSource {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct SourcesConfig {
+    /// A new installation: add the Workshop folder once it exists.
+    #[serde(default)]
+    connect_workshop: bool,
     #[serde(default)]
     sources: Vec<StoredSource>,
 }
@@ -144,6 +147,46 @@ pub fn add_workshop() -> Result<Vec<AddonSource>, String> {
         return Err("the native Steam Workshop directory for Arma 3 does not exist".into());
     }
     add(&installation.workshop_directory.to_string_lossy())
+}
+
+/// Has `connect_workshop` add the Workshop folder, for a new installation.
+pub fn plan_workshop() -> Result<(), String> {
+    let _config_lock = crate::persistence::lock(&config_path()?)?;
+    let mut config = load()?;
+    if !config.sources.is_empty() {
+        return Ok(());
+    }
+    config.connect_workshop = true;
+    save(&config)
+}
+
+/// Adds the Workshop folder if that is planned. Steam only makes the folder for
+/// the first subscription, so until then the plan stays. It happens once: who
+/// removes the folder later is not given it again.
+pub fn connect_workshop() -> Result<(), String> {
+    let planned = || -> Result<bool, String> {
+        let _config_lock = crate::persistence::lock(&config_path()?)?;
+        Ok(load()?.connect_workshop)
+    };
+    let Some(folder) = crate::steam::discover_arma()
+        .map(|arma| arma.workshop_directory)
+        .filter(|folder| folder.is_dir())
+    else {
+        return Ok(());
+    };
+    if !planned()? {
+        return Ok(());
+    }
+    if !list()?
+        .iter()
+        .any(|source| source.kind == SourceKind::Workshop)
+    {
+        add(&folder.to_string_lossy())?;
+    }
+    let _config_lock = crate::persistence::lock(&config_path()?)?;
+    let mut config = load()?;
+    config.connect_workshop = false;
+    save(&config)
 }
 
 pub fn catalog() -> Result<Vec<DiscoveredAddon>, String> {

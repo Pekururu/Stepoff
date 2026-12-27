@@ -583,7 +583,10 @@ pub fn import(settings: &Settings) -> Result<Report, String> {
     let selection = launch_selection::load()?;
     let known_sources = sources::list()?;
     let mut saved = repository_store::list()?;
-    let fresh = known_sources.is_empty()
+    // Stepoff connects the Workshop by itself.
+    let fresh = known_sources
+        .iter()
+        .all(|source| source.kind == sources::SourceKind::Workshop)
         && saved.is_empty()
         && live.servers.is_empty()
         && profiles.profiles.len() == 1

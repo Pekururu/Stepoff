@@ -16,7 +16,9 @@ pub struct LaunchSelection {
     pub selected_server_id: Option<String>,
     pub player_profile: Option<String>,
     pub active_group_ids: Vec<String>,
-    /// DLC enabled independently of any group.
+    /// The DLC switches of 0.2.2 and older. Accepted so that those settings still
+    /// load, but not used: DLC belongs in a group.
+    #[serde(skip_serializing)]
     pub dlcs: Vec<String>,
     /// Explicit `-mod=` priority. Addons not listed follow in group order.
     pub load_order: Vec<String>,
@@ -105,37 +107,18 @@ impl LaunchSelection {
         }
     }
 
-    pub fn set_dlc(&mut self, groups: &[AddonGroup], id: &str, enabled: bool) {
-        self.dlcs.retain(|dlc| dlc != id);
-        let mut in_group = false;
-        for group in groups {
-            if self.is_active(group) && group.addon_ids.iter().any(|a| a == id) {
-                in_group = true;
-                self.set_enabled(group, id, enabled);
-            }
-        }
-        if enabled && !in_group {
-            self.dlcs.push(id.to_owned());
-        }
-    }
-
     /// Every enabled addon once, in the order `-mod=` receives them.
     pub fn modline(&self, groups: &[AddonGroup]) -> Vec<String> {
         let mut seen = HashSet::new();
-        let mut addons = self
-            .dlcs
+        let mut addons = groups
             .iter()
-            .chain(
-                groups
+            .filter(|group| self.active_group_ids.contains(&group.id))
+            .flat_map(|group| {
+                group
+                    .addon_ids
                     .iter()
-                    .filter(|group| self.active_group_ids.contains(&group.id))
-                    .flat_map(|group| {
-                        group
-                            .addon_ids
-                            .iter()
-                            .filter(|id| self.is_enabled(&group.id, id))
-                    }),
-            )
+                    .filter(|id| self.is_enabled(&group.id, id))
+            })
             .filter(|id| seen.insert(id.as_str()))
             .cloned()
             .collect::<Vec<_>>();
@@ -268,19 +251,6 @@ mod tests {
             selection.set_enabled(a, id, false);
         }
         assert_eq!(selection, LaunchSelection::default());
-    }
-
-    #[test]
-    fn dlc_toggles_through_the_group_that_contains_it() {
-        let groups = [group("a", &["dlc:gm", "path:x"])];
-        let mut selection = LaunchSelection::default();
-        selection.set_active("a", true);
-        selection.set_dlc(&groups, "dlc:gm", false);
-        assert_eq!(selection.modline(&groups), ["path:x"]);
-        selection.set_dlc(&groups, "dlc:gm", true);
-        selection.set_dlc(&groups, "dlc:ws", true);
-        assert_eq!(selection.modline(&groups), ["dlc:ws", "dlc:gm", "path:x"]);
-        assert_eq!(selection.dlcs, ["dlc:ws"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! A new user's first start, and the first start after an update.
 mod common;
 
-use common::{click, shot, start};
+use common::{click, shot, start, wait_for};
 use egui_kittest::kittest::Queryable;
 
 #[test]
@@ -22,7 +22,7 @@ fn explains_how_to_begin_and_what_changed() {
 
     let mut first = start();
     assert!(first.query_by_label("Got it").is_none(), "nothing changed");
-    first.get_by_label("Pick the Arma 3 folder");
+    wait_for(&mut first, "Pick the Arma 3 folder");
     shot(&mut first, "first-start-no-arma");
     drop(first);
 
@@ -30,6 +30,7 @@ fn explains_how_to_begin_and_what_changed() {
     std::fs::remove_file(&version).unwrap();
     std::fs::write(game.join("arma3_x64.exe"), "").unwrap();
     let mut first = start();
+    wait_for(&mut first, "Skip");
     assert!(first.query_by_label("Pick the Arma 3 folder").is_none());
     shot(&mut first, "first-start");
     click(&mut first, "Add a repository");

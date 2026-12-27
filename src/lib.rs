@@ -3,6 +3,7 @@ pub mod arma3sync;
 mod check_cache;
 #[cfg(target_os = "linux")]
 pub mod diagnostics;
+pub mod display_mode;
 pub mod dlc;
 pub mod game_launch;
 pub mod launch_selection;

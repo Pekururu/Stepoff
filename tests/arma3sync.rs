@@ -31,7 +31,14 @@ fn imports_both_versions() {
             profile.folders = vec![mods.clone()];
         }
         settings.set_destinations(&mods);
+        // A Workshop that Stepoff connected by itself is no setup of the user.
+        let workshop = common::library(temp.path());
+        fs::create_dir_all(workshop.join("450814997/addons")).unwrap();
+        sources::plan_workshop().unwrap();
+        sources::connect_workshop().unwrap();
+        assert_eq!(sources::list().unwrap().len(), 1);
         let report = arma3sync::import(&settings).unwrap();
+        assert!(!report.kept_profile);
         assert_eq!(
             report.added,
             [
@@ -100,7 +107,7 @@ fn imports_both_versions() {
         // A second import finds nothing new.
         let again = arma3sync::import(&settings).unwrap();
         assert!(again.added.is_empty(), "{:?}", again.added);
-        assert_eq!(sources::list().unwrap().len(), 1);
+        assert_eq!(sources::list().unwrap().len(), 2, "mods and Workshop");
         let catalog = sources::catalog().unwrap();
         let ace = catalog.iter().find(|addon| addon.folder == "@ace").unwrap();
         assert_eq!(ace.subfolder, "Unit mods");

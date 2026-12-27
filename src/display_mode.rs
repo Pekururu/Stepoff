@@ -1,0 +1,142 @@
+//! Fullscreen and borderless. Arma 3 has a startup parameter for a window only;
+//! the other modes are `displayMode` in its `Arma3.cfg`.
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use regex::bytes::{NoExpand, Regex};
+
+use crate::{launcher_options::LauncherSettings, steam::ArmaInstallation};
+
+/// Writes the chosen mode where Arma reads it at startup. Without a choice, the
+/// one made in the game stays.
+pub fn apply(settings: &LauncherSettings, installation: &ArmaInstallation) -> Result<(), String> {
+    let mode = match (settings.fullscreen, settings.borderless) {
+        (true, _) => 0,
+        (_, true) => 2,
+        _ => return Ok(()),
+    };
+    // Arma writes the file on its first start; there is nothing to change before.
+    let Some(path) = config_files(settings, installation)
+        .into_iter()
+        .find(|path| path.is_file())
+    else {
+        return Ok(());
+    };
+    set(&path, mode).map_err(|error| {
+        format!(
+            "Could not set the display mode in {}: {error}",
+            path.display()
+        )
+    })
+}
+
+fn set(path: &Path, mode: u8) -> std::io::Result<()> {
+    let old = fs::read(path)?;
+    let new = with_mode(&old, mode);
+    if new == old {
+        return Ok(());
+    }
+    crate::persistence::atomic_write(path, &new)
+}
+
+fn with_mode(config: &[u8], mode: u8) -> Vec<u8> {
+    let line = Regex::new(r"(?mi)^[ \t]*displayMode[ \t]*=[^;\r\n]*;").expect("valid regex");
+    let value = format!("displayMode={mode};");
+    if line.is_match(config) {
+        return line
+            .replace(config, NoExpand(value.as_bytes()))
+            .into_owned();
+    }
+    [value.as_bytes(), b"\r\n", config].concat()
+}
+
+/// Where the file can be, most likely first.
+fn config_files(settings: &LauncherSettings, installation: &ArmaInstallation) -> Vec<PathBuf> {
+    let chosen = settings.extra_arguments.iter().find_map(|argument| {
+        let (name, value) = argument.split_once('=')?;
+        name.eq_ignore_ascii_case("-cfg")
+            .then(|| PathBuf::from(value))
+    });
+    if let Some(path) = chosen {
+        return vec![path];
+    }
+    documents(installation)
+        .into_iter()
+        .map(|folder| folder.join("Arma 3/Arma3.cfg"))
+        .collect()
+}
+
+#[cfg(windows)]
+fn documents(_: &ArmaInstallation) -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    // OneDrive and users can move Documents; Windows keeps the place here.
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
+    let moved = std::process::Command::new("reg.exe")
+        .args(["query", key, "/v", "Personal"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()
+        .and_then(|output| {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let (_, folder) = text.split_once("REG_SZ")?;
+            Some(PathBuf::from(folder.trim()))
+        });
+    let usual = std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join("Documents"));
+    moved.into_iter().chain(usual).collect()
+}
+
+#[cfg(not(windows))]
+fn documents(installation: &ArmaInstallation) -> Vec<PathBuf> {
+    let user = installation
+        .prefix_directory
+        .join("pfx/drive_c/users/steamuser");
+    ["Documents", "My Documents"]
+        .map(|name| user.join(name))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_only_the_display_mode() {
+        let old = b"steamLanguage=\"English\";\r\ndisplayMode=0;\r\nwinX=0;\r\nname=\"\xe9\";\r\n";
+        let new = b"steamLanguage=\"English\";\r\ndisplayMode=2;\r\nwinX=0;\r\nname=\"\xe9\";\r\n";
+        assert_eq!(with_mode(old, 2), new);
+        assert_eq!(with_mode(new, 0), old);
+        assert_eq!(
+            with_mode(b"winX=0;\r\n", 2),
+            b"displayMode=2;\r\nwinX=0;\r\n"
+        );
+    }
+
+    #[test]
+    fn writes_only_what_was_chosen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("own.cfg");
+        fs::write(&path, "displayMode=1;\r\n").unwrap();
+        let installation = ArmaInstallation {
+            game_directory: temp.path().into(),
+            manifest_path: temp.path().into(),
+            workshop_directory: temp.path().into(),
+            prefix_directory: temp.path().into(),
+        };
+        let mut settings = LauncherSettings {
+            extra_arguments: vec![format!("-cfg={}", path.display())],
+            ..LauncherSettings::default()
+        };
+        for (mode, expected) in [("none", 1), ("borderless", 2), ("fullscreen", 0)] {
+            settings.borderless = mode == "borderless";
+            settings.fullscreen = mode == "fullscreen";
+            apply(&settings, &installation).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert_eq!(text, format!("displayMode={expected};\r\n"), "{mode}");
+        }
+        fs::remove_file(&path).unwrap();
+        apply(&settings, &installation).unwrap();
+        assert!(!path.exists(), "before Arma's first start");
+    }
+}

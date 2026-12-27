@@ -1,7 +1,7 @@
 //! Addons in subfolders, as repositories made with Arma3Sync have them.
 mod common;
 
-use common::{click, settle, shot, start};
+use common::{click, settle, shot, start, wait_for};
 use egui_kittest::kittest::Queryable;
 use stepoff::{addon_groups, sources};
 
@@ -24,6 +24,8 @@ fn shows_addons_in_their_folders() {
     sources::add(&mods.join("!Core").to_string_lossy()).unwrap();
 
     let mut app = start();
+    // The scan can take longer than a start when the computer is busy.
+    wait_for(&mut app, "!Core");
     for shown in ["!Core", "Moderne", "@Direct"] {
         app.get_by_label(shown);
     }

@@ -304,6 +304,9 @@ impl App {
         match welcome::start() {
             welcome::Start::First => {
                 app.welcome = true;
+                if let Err(error) = sources::plan_workshop() {
+                    app.report(Err(error));
+                }
                 // Looks at every drive, and one may have to spin up first.
                 let worker = app.worker.clone();
                 std::thread::spawn(move || {
@@ -410,6 +413,8 @@ impl App {
         let worker = self.worker.clone();
         std::thread::spawn(move || {
             let result = (|| {
+                // The lists should not wait for this to work.
+                let _ = sources::connect_workshop();
                 Ok(Scan {
                     catalog: sources::catalog()?,
                     sources: sources::list()?,
@@ -427,9 +432,12 @@ impl App {
                     scan.catalog
                         .iter()
                         .map(|addon| (addon.id.clone(), addon.path.clone()))
-                        .chain(scan.dlc.dlcs.iter().filter_map(|dlc| {
-                            Some((format!("dlc:{}", dlc.handle), dlc.directory.clone()?))
-                        }))
+                        .chain(
+                            scan.dlc
+                                .dlcs
+                                .iter()
+                                .filter_map(|dlc| Some((dlc.id(), dlc.directory.clone()?))),
+                        )
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
@@ -628,6 +636,11 @@ impl App {
         self.by_id.get(id).map(|index| &self.catalog[*index])
     }
 
+    fn dlc(&self, id: &str) -> Option<&dlc::DetectedDlc> {
+        let handle = id.strip_prefix("dlc:")?;
+        self.dlc.dlcs.iter().find(|dlc| dlc.handle == handle)
+    }
+
     /// Display name for a catalog ID, also when the addon is gone.
     fn addon_label(&self, id: &str) -> String {
         if let Some(addon) = self.addon(id) {
@@ -635,10 +648,7 @@ impl App {
         }
         if let Some(handle) = id.strip_prefix("dlc:") {
             return self
-                .dlc
-                .dlcs
-                .iter()
-                .find(|dlc| dlc.handle == handle)
+                .dlc(id)
                 .map_or_else(|| handle.to_owned(), |dlc| dlc.name.clone());
         }
         let path = id.strip_prefix("path:").unwrap_or(id);
@@ -647,11 +657,12 @@ impl App {
 
     fn is_missing(&self, id: &str) -> bool {
         !self.scanning
-            && match id.strip_prefix("dlc:") {
-                Some(handle) => !self.dlc.dlcs.iter().any(|dlc| {
-                    dlc.handle == handle && matches!(dlc.status, dlc::DlcStatus::Installed)
-                }),
-                None => !self.by_id.contains_key(id),
+            && if id.starts_with("dlc:") {
+                !self
+                    .dlc(id)
+                    .is_some_and(|dlc| matches!(dlc.status, dlc::DlcStatus::Installed))
+            } else {
+                !self.by_id.contains_key(id)
             }
     }
 
