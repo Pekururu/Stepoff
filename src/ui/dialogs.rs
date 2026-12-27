@@ -9,6 +9,7 @@ use super::{
     kit::{self, Font, rect},
     new_id,
     presets::Missing,
+    profiles::ProfileForm,
     server_label,
 };
 use crate::{addon_groups::AddonGroup, launcher_options::SavedServer, sources};
@@ -18,6 +19,8 @@ pub(super) enum Dialog {
     Server(ServerForm),
     Repository(RepositoryForm),
     Modsets,
+    Profiles,
+    Profile(ProfileForm),
     Missing(Missing),
     Confirm(Confirm),
 }
@@ -66,6 +69,7 @@ pub(super) enum Confirm {
     Server(String),
     Repository(String),
     Source(String),
+    Profile(String),
     #[cfg(target_os = "linux")]
     Linux(super::linux::Change),
 }
@@ -114,6 +118,8 @@ impl App {
                 Dialog::Server(form) => self.server_dialog(ctx, form),
                 Dialog::Repository(form) => self.repository_dialog(ctx, form),
                 Dialog::Modsets => self.modsets_dialog(ctx),
+                Dialog::Profiles => self.profiles_dialog(ctx),
+                Dialog::Profile(form) => self.profile_form(ctx, form),
                 Dialog::Missing(missing) => missing_dialog(ctx, missing),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
             };
@@ -439,6 +445,15 @@ impl App {
                     self.source_name(id)
                 ),
             ),
+            Confirm::Profile(id) => (
+                "Delete profile?",
+                format!(
+                    "{} will be deleted. Its groups and servers stay.",
+                    self.profiles
+                        .get(id)
+                        .map_or("This profile", |profile| &profile.name)
+                ),
+            ),
             #[cfg(target_os = "linux")]
             Confirm::Linux(change) => {
                 let (title, body) = change.question();
@@ -481,6 +496,10 @@ impl App {
                 }
                 Confirm::Repository(id) => self.remove_repository(&id),
                 Confirm::Source(id) => self.change_sources(sources::remove(&id)),
+                Confirm::Profile(id) => {
+                    self.delete_profile(&id);
+                    return Some(Dialog::Profiles);
+                }
                 #[cfg(target_os = "linux")]
                 Confirm::Linux(change) => self.linux_change(change),
             }
@@ -839,7 +858,7 @@ impl App {
     }
 }
 
-enum Answer {
+pub(super) enum Answer {
     Open,
     Accept,
     Cancel,
@@ -913,7 +932,7 @@ fn missing_dialog(ctx: &Context, missing: Missing) -> Option<Dialog> {
     (!closed && !close).then_some(Dialog::Missing(missing))
 }
 
-fn title_row(ui: &Ui, area: Rect, title: &str) -> f32 {
+pub(super) fn title_row(ui: &Ui, area: Rect, title: &str) -> f32 {
     kit::text(
         ui,
         rect(
@@ -931,7 +950,7 @@ fn title_row(ui: &Ui, area: Rect, title: &str) -> f32 {
 }
 
 /// Labelled text field; advances `y` past itself.
-fn field(
+pub(super) fn field(
     ui: &mut Ui,
     area: Rect,
     y: &mut f32,
@@ -961,7 +980,13 @@ fn field(
     response
 }
 
-fn buttons(ui: &Ui, area: Rect, accept: &str, enabled: bool, error: Option<&str>) -> Answer {
+pub(super) fn buttons(
+    ui: &Ui,
+    area: Rect,
+    accept: &str,
+    enabled: bool,
+    error: Option<&str>,
+) -> Answer {
     let y = area.bottom() - 50.0;
     if let Some(error) = error {
         let message = rect(area.left() + 24.0, y, area.width() - 264.0, 34.0);

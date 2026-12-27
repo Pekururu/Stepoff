@@ -77,7 +77,7 @@ fn imports_armasync_settings_and_edits_them() {
     fs::write(game.join("arma3_x64.exe"), "").unwrap();
     fs::write(
         old.join("launcher.toml"),
-        format!("gameDirectory = {:?}\nnoSplash = true\n\n[[servers]]\nid = \"s1\"\nname = \"Main\"\naddress = \"192.0.2.1\"\nport = 2302\npassword = \"secret\"\n\n[[servers]]\nid = \"s2\"\nname = \"Local\"\naddress = \"127.0.0.1\"\nport = {}\n", game, game_server()),
+        format!("gameDirectory = {:?}\nnoSplash = true\nplayerProfiles = [\"Zeus\"]\n\n[[servers]]\nid = \"s1\"\nname = \"Main\"\naddress = \"192.0.2.1\"\nport = 2302\npassword = \"secret\"\n\n[[servers]]\nid = \"s2\"\nname = \"Local\"\naddress = \"127.0.0.1\"\nport = {}\n", game, game_server()),
     )
     .unwrap();
 
@@ -220,6 +220,49 @@ fn imports_armasync_settings_and_edits_them() {
         launch_selection::load().unwrap().selected_server_id,
         Some("s1".into())
     );
+
+    // A new launcher profile starts as a copy, then goes its own way.
+    let saved_profiles = || stepoff::launcher_profiles::load().unwrap();
+    let before = launch_selection::load().unwrap();
+    click(&mut harness, "Launcher profile");
+    click(&mut harness, "Manage profiles…");
+    click(&mut harness, "New Profile");
+    harness
+        .input_mut()
+        .events
+        .push(Event::Text("Mission making".into()));
+    settle(&mut harness);
+    click(&mut harness, "Arma player profile");
+    shot(&mut harness, "profile-form");
+    click(&mut harness, "Zeus");
+    click(&mut harness, "Save");
+    assert_eq!(saved_profiles().active_name(), "Mission making");
+    let copy = launch_selection::load().unwrap();
+    assert_eq!(copy.player_profile.as_deref(), Some("Zeus"));
+    assert_eq!(copy.active_group_ids, before.active_group_ids);
+    click(&mut harness, "Launcher Options");
+    click(&mut harness, "Use Huge Pages");
+    click(&mut harness, "Addons");
+    click(&mut harness, "Activate Test");
+    let changed = launch_selection::load().unwrap();
+
+    click(&mut harness, "Launcher profile");
+    click(&mut harness, "Default");
+    assert_eq!(launch_selection::load().unwrap(), before);
+    assert!(settings().settings.huge_pages);
+    assert_eq!(settings().settings.servers.len(), 2);
+    click(&mut harness, "Launcher profile");
+    click(&mut harness, "Mission making");
+    assert_eq!(launch_selection::load().unwrap(), changed);
+    assert!(!settings().settings.huge_pages);
+    shot(&mut harness, "profile-active");
+    click(&mut harness, "Launcher profile");
+    click(&mut harness, "Manage profiles…");
+    shot(&mut harness, "profiles");
+    click(&mut harness, "Delete Default");
+    click(&mut harness, "Remove");
+    assert_eq!(saved_profiles().profiles.len(), 1);
+    click(&mut harness, "Close");
 
     // The import copied; Armasync's own files are untouched.
     assert_eq!(

@@ -32,4 +32,4 @@ screenshots of every screen.
 
 ## Not built yet
 
-Starting your own external apps, launcher profiles, BattlEye on Linux, and installers.
+Starting your own external apps, BattlEye on Linux, and installers.

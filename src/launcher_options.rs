@@ -90,6 +90,26 @@ impl Default for LauncherSettings {
     }
 }
 
+impl LauncherSettings {
+    /// These settings with the startup options of `other`. The game folder,
+    /// servers, known players and Stepoff's own behaviour are kept.
+    pub fn with_startup_options(&self, other: &Self) -> Self {
+        let own = self.clone();
+        Self {
+            profile: own.profile,
+            game_directory: own.game_directory,
+            close_on_launch: own.close_on_launch,
+            check_repositories_on_start: own.check_repositories_on_start,
+            player_profiles: own.player_profiles,
+            servers: own.servers,
+            selected_server_id: own.selected_server_id,
+            server_address: own.server_address,
+            server_port: own.server_port,
+            ..other.clone()
+        }
+    }
+}
+
 pub fn view() -> Result<LauncherOptionsView, String> {
     build_view(load()?)
 }

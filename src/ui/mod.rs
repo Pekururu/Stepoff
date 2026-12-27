@@ -7,6 +7,7 @@ mod linux;
 mod online;
 mod options;
 mod presets;
+mod profiles;
 mod repositories;
 
 use std::{
@@ -24,6 +25,7 @@ use crate::{
     game_launch,
     launch_selection::{self, LaunchSelection},
     launcher_options::{self, SavedServer},
+    launcher_profiles::{self, LauncherProfiles},
     model::{LaunchAddonInput, LaunchAddonKind, LauncherEnvironment, LauncherOptionsView},
     server_query::ServerStatus,
     sources::{self, AddonSource, DiscoveredAddon},
@@ -157,6 +159,7 @@ pub struct App {
 
     groups: Vec<AddonGroup>,
     selection: LaunchSelection,
+    profiles: LauncherProfiles,
     /// Effective load order, rebuilt whenever groups or selection change.
     modline: Vec<String>,
     options: LauncherOptionsView,
@@ -194,6 +197,7 @@ impl App {
         });
         let groups = load(addon_groups::list(), &mut errors);
         let selection = load(launch_selection::load(), &mut errors);
+        let profiles = load(launcher_profiles::load(), &mut errors);
         let settings = load(launcher_options::load(), &mut errors);
         let saved_repositories = load(crate::repository_store::list(), &mut errors);
         let (sender, receiver) = mpsc::channel();
@@ -210,6 +214,7 @@ impl App {
             modline: selection.modline(&groups),
             groups,
             selection,
+            profiles,
             extra_arguments: launcher::join_arguments(&settings.extra_arguments),
             options: LauncherOptionsView {
                 settings,
@@ -744,15 +749,6 @@ impl App {
             "chevron-down",
             kit::SECONDARY,
         );
-        let mut profiles = self.options.settings.player_profiles.clone();
-        for profile in &self.options.environment.profiles {
-            if !profiles
-                .iter()
-                .any(|saved| saved.eq_ignore_ascii_case(profile))
-            {
-                profiles.push(profile.clone());
-            }
-        }
         let mut picked = None;
         egui::Popup::menu(&response).show(|ui| {
             if ui
@@ -762,7 +758,7 @@ impl App {
             {
                 picked = Some(None);
             }
-            for profile in profiles {
+            for profile in self.players() {
                 if ui
                     .selectable_label(current.as_ref() == Some(&profile), &profile)
                     .clicked()
@@ -772,16 +768,40 @@ impl App {
             }
         });
         if let Some(profile) = picked {
-            if let Some(name) = &profile
-                && !self.options.settings.player_profiles.contains(name)
-            {
-                let mut settings = self.options.settings.clone();
-                settings.player_profiles.push(name.clone());
-                self.save_settings(settings);
-            }
+            self.remember_player(profile.as_deref());
             let mut selection = self.selection.clone();
             selection.player_profile = profile;
             self.save_selection(selection);
+        }
+    }
+
+    /// Known Arma player profiles: saved ones, then those found on disk.
+    fn players(&self) -> Vec<String> {
+        let mut players = self.options.settings.player_profiles.clone();
+        for found in &self.options.environment.profiles {
+            if !players
+                .iter()
+                .any(|saved| saved.eq_ignore_ascii_case(found))
+            {
+                players.push(found.clone());
+            }
+        }
+        players
+    }
+
+    /// Launching only accepts players that are in the settings.
+    fn remember_player(&mut self, name: Option<&str>) {
+        if let Some(name) = name
+            && !self
+                .options
+                .settings
+                .player_profiles
+                .iter()
+                .any(|saved| saved == name)
+        {
+            let mut settings = self.options.settings.clone();
+            settings.player_profiles.push(name.to_owned());
+            self.save_settings(settings);
         }
     }
 
@@ -817,15 +837,37 @@ impl App {
         let label = |ui: &Ui, x: f32, value: &str| {
             kit::text(
                 ui,
-                rect(x, top, 86.0, 56.0),
+                rect(x, top, 100.0, 56.0),
                 value,
                 Font::Medium.id(12.0),
                 kit::SECONDARY,
                 Align::Min,
             );
         };
-        label(ui, 20.0, "Join Server");
+        label(ui, 20.0, "Launcher Profile");
+        label(ui, 332.0, "Join Server");
         label(ui, 820.0 + right, "Game Version");
+
+        let mut names = self
+            .profiles
+            .profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect::<Vec<_>>();
+        names.push("Manage profiles…".into());
+        if let Some(index) = kit::select(
+            ui,
+            rect(126.0, top + 11.0, 186.0, 34.0),
+            "Launcher profile",
+            self.profiles.active_name(),
+            None,
+            &names,
+        ) {
+            match self.profiles.profiles.get(index) {
+                Some(profile) => self.switch_profile(&profile.id.clone()),
+                None => self.dialog = Some(dialogs::Dialog::Profiles),
+            }
+        }
 
         let servers = &self.options.settings.servers;
         let mut names = vec!["No server · main menu".to_owned()];
@@ -838,7 +880,7 @@ impl App {
         };
         if let Some(index) = kit::select(
             ui,
-            rect(96.0, top + 11.0, 704.0 + right, 34.0),
+            rect(408.0, top + 11.0, 392.0 + right, 34.0),
             "Join server",
             &current,
             Some(status),
@@ -951,7 +993,7 @@ impl App {
 
     fn summary(&self) -> String {
         let profile = format!(
-            "Profile: {}",
+            "Player: {}",
             self.selection
                 .player_profile
                 .as_deref()
