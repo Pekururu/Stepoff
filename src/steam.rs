@@ -1,5 +1,8 @@
 use regex::Regex;
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const ARMA_APP_ID: &str = "107410";
 
@@ -11,18 +14,56 @@ pub struct ArmaInstallation {
     pub prefix_directory: PathBuf,
 }
 
+/// The folder chosen in Launcher Options, else the one Steam reports.
 pub fn discover_arma() -> Option<ArmaInstallation> {
+    let chosen = crate::launcher_options::load()
+        .ok()
+        .and_then(|settings| settings.game_directory);
+    match chosen {
+        Some(folder) => Some(chosen_installation(folder.into(), steam_installation)),
+        None => steam_installation(),
+    }
+}
+
+/// A chosen folder inside a Steam library uses that library's Workshop and
+/// Proton prefix; a copy elsewhere borrows those of Steam's installation.
+fn chosen_installation(
+    game_directory: PathBuf,
+    steam: impl FnOnce() -> Option<ArmaInstallation>,
+) -> ArmaInstallation {
+    let library = game_directory
+        .parent()
+        .filter(|common| common.ends_with("steamapps/common"))
+        .and_then(|common| common.ancestors().nth(2))
+        .map(Path::to_path_buf);
+    match (library, steam()) {
+        (None, Some(steam)) => ArmaInstallation {
+            game_directory,
+            ..steam
+        },
+        (library, _) => in_library(&library.unwrap_or_default(), game_directory),
+    }
+}
+
+fn in_library(library: &Path, game_directory: PathBuf) -> ArmaInstallation {
+    let steamapps = library.join("steamapps");
+    ArmaInstallation {
+        manifest_path: steamapps.join(format!("appmanifest_{ARMA_APP_ID}.acf")),
+        workshop_directory: steamapps.join("workshop/content").join(ARMA_APP_ID),
+        prefix_directory: steamapps.join("compatdata").join(ARMA_APP_ID),
+        game_directory,
+    }
+}
+
+fn steam_installation() -> Option<ArmaInstallation> {
     steam_libraries().into_iter().find_map(|library| {
         let manifest_path = library.join(format!("steamapps/appmanifest_{ARMA_APP_ID}.acf"));
         let manifest = fs::read_to_string(&manifest_path).ok()?;
         let install_dir = capture_value(&manifest, "installdir").unwrap_or_else(|| "Arma 3".into());
         let game_directory = library.join("steamapps/common").join(install_dir);
-        game_directory.is_dir().then(|| ArmaInstallation {
-            workshop_directory: library.join("steamapps/workshop/content").join(ARMA_APP_ID),
-            prefix_directory: library.join("steamapps/compatdata").join(ARMA_APP_ID),
-            manifest_path,
-            game_directory,
-        })
+        game_directory
+            .is_dir()
+            .then(|| in_library(&library, game_directory))
     })
 }
 
@@ -146,6 +187,22 @@ pub fn windows_steam_executable() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_folder_finds_its_own_library_or_borrows_steams() {
+        let steam = || Some(in_library(Path::new("/steam"), "/steam/game".into()));
+        let inside = chosen_installation("/games/steamapps/common/Arma 3".into(), steam);
+        assert_eq!(
+            inside.prefix_directory,
+            Path::new("/games/steamapps/compatdata/107410")
+        );
+        let outside = chosen_installation("/copies/Arma 3".into(), steam);
+        assert_eq!(outside.game_directory, Path::new("/copies/Arma 3"));
+        assert_eq!(
+            outside.workshop_directory,
+            Path::new("/steam/steamapps/workshop/content/107410")
+        );
+    }
 
     #[test]
     fn captures_vdf_string_values() {

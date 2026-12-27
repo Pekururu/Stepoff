@@ -33,5 +33,4 @@ screenshots of every screen.
 ## Not built yet
 
 Server ping and player counts, starting your own external apps, modset HTML
-import and export, launcher profiles, choosing the Arma executable by hand,
-BattlEye launch, and Linux packages.
+import and export, launcher profiles, BattlEye on Linux, and installers.

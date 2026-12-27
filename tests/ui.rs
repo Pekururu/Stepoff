@@ -58,9 +58,13 @@ fn imports_armasync_settings_and_edits_them() {
         "activeAddonGroupId = \"g1\"\n",
     )
     .unwrap();
+    // A copy of the game outside Steam, chosen by hand.
+    let game = temp.path().join("Copies/Arma 3");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join("arma3_x64.exe"), "").unwrap();
     fs::write(
         old.join("launcher.toml"),
-        "noSplash = true\n\n[[servers]]\nid = \"s1\"\nname = \"Main\"\naddress = \"192.0.2.1\"\nport = 2302\npassword = \"secret\"\n",
+        format!("gameDirectory = {:?}\nnoSplash = true\n\n[[servers]]\nid = \"s1\"\nname = \"Main\"\naddress = \"192.0.2.1\"\nport = 2302\npassword = \"secret\"\n", game),
     )
     .unwrap();
 
@@ -130,7 +134,21 @@ fn imports_armasync_settings_and_edits_them() {
     click(&mut harness, "Use Huge Pages");
     let saved = fs::read_to_string(config.join("stepoff/launcher.toml")).unwrap();
     assert!(saved.contains("hugePages = true") && saved.contains("192.0.2.1"));
+    #[cfg(windows)]
+    {
+        click(&mut harness, "Game version");
+        click(&mut harness, "Arma 3  (BattlEye)");
+    }
     shot(&mut harness, "launcher-options");
+    let settings = || stepoff::launcher_options::view().unwrap();
+    assert_eq!(settings().settings.battleye, cfg!(windows));
+    let executable = settings().environment.executable.unwrap();
+    assert_eq!(
+        std::path::Path::new(&executable),
+        game.join("arma3_x64.exe")
+    );
+    click(&mut harness, "Use Steam's");
+    assert_eq!(settings().settings.game_directory, None);
 
     click(&mut harness, "Online");
     click(&mut harness, "Server Main");

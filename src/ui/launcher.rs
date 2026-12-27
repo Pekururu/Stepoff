@@ -3,7 +3,7 @@
 use eframe::egui::{self, Align, Rect, Ui, pos2};
 
 use super::{
-    App,
+    App, FolderTarget,
     addons::{panes, plain_path},
     kit::{self, Font, rect},
 };
@@ -63,7 +63,24 @@ impl App {
             rect(left, top + 64.0, 320.0, 18.0),
             "Arma 3 Executable Location",
         );
-        let path = rect(left, top + 88.0, pane.width() - 40.0, 36.0);
+        let chosen = self.options.settings.game_directory.is_some();
+        let browse = rect(pane.right() - 112.0, top + 88.0, 92.0, 36.0);
+        if kit::button("Browse").show(ui, browse).clicked() {
+            self.pick_folder(FolderTarget::Game, "Select the Arma 3 folder");
+        }
+        let reset = browse
+            .translate(egui::vec2(-124.0, 0.0))
+            .with_max_x(browse.left() - 8.0);
+        if chosen
+            && kit::button("Use Steam's")
+                .show(ui, reset)
+                .on_hover_text("Forget the chosen folder and use the one Steam reports")
+                .clicked()
+        {
+            self.set_game_folder(None);
+        }
+        let end = if chosen { reset } else { browse }.left() - 8.0;
+        let path = rect(left, top + 88.0, end - left, 36.0);
         kit::fill(ui, path, kit::INPUT);
         let executable = self.options.environment.executable.as_deref();
         kit::text(
@@ -73,7 +90,7 @@ impl App {
                 if self.scanning {
                     "Looking for Arma 3…"
                 } else {
-                    "Not found in any Steam library"
+                    "Not found. Browse to your Arma 3 folder."
                 },
                 plain_path,
             ),

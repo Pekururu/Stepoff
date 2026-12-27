@@ -119,7 +119,10 @@ pub fn detect() -> DlcDetection {
         };
     };
 
-    let manifest = fs::read_to_string(&installation.manifest_path).unwrap_or_default();
+    // A copy of the game chosen by hand may have no Steam manifest.
+    let manifest = fs::read_to_string(&installation.manifest_path).ok();
+    let without_manifest = manifest.is_none();
+    let manifest = manifest.unwrap_or_default();
     let game_directory = installation.game_directory;
     let installed_app_ids = installed_dlc_ids(&manifest);
     let disabled_app_ids = disabled_dlc_ids(&manifest);
@@ -128,7 +131,8 @@ pub fn detect() -> DlcDetection {
         .iter()
         .map(|definition| {
             let directory = find_directory_case_insensitive(&game_directory, definition.directory);
-            let depot_installed = installed_app_ids.contains(&definition.app_id);
+            let depot_installed = without_manifest && directory.is_some()
+                || installed_app_ids.contains(&definition.app_id);
             let disabled = disabled_app_ids.contains(&definition.app_id);
             let status = if disabled {
                 DlcStatus::Disabled

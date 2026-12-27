@@ -106,6 +106,7 @@ struct Scan {
 }
 
 enum FolderTarget {
+    Game,
     Source,
     Repository,
 }
@@ -422,6 +423,7 @@ impl App {
                 Event::Folder(target, Some(path)) => {
                     let path = path.to_string_lossy().into_owned();
                     match target {
+                        FolderTarget::Game => self.set_game_folder(Some(path)),
                         FolderTarget::Source => self.change_sources(sources::add(&path)),
                         FolderTarget::Repository => {
                             if let Some(dialogs::Dialog::Repository(form)) = &mut self.dialog {
@@ -436,6 +438,21 @@ impl App {
                 Event::Linux(event) => self.linux_event(event),
             }
         }
+    }
+
+    /// `None` goes back to the installation Steam reports.
+    fn set_game_folder(&mut self, folder: Option<String>) {
+        if let Some(folder) = &folder
+            && !Path::new(folder).join(game_launch::GAME).is_file()
+        {
+            let error = format!("That folder has no {}", game_launch::GAME);
+            self.report(Err(error));
+            return;
+        }
+        let mut settings = self.options.settings.clone();
+        settings.game_directory = folder;
+        self.save_settings(settings);
+        self.scan();
     }
 
     fn pick_folder(&self, target: FolderTarget, title: &'static str) {
@@ -824,14 +841,24 @@ impl App {
             let id = index.checked_sub(1).map(|index| servers[index].id.clone());
             self.select_server(id);
         }
-        kit::select(
+        let versions = if cfg!(windows) {
+            vec!["Arma 3  (x64)".to_owned(), "Arma 3  (BattlEye)".to_owned()]
+        } else {
+            vec!["Arma 3  (x64)".to_owned()]
+        };
+        let current = usize::from(cfg!(windows) && self.options.settings.battleye);
+        if let Some(index) = kit::select(
             ui,
             rect(910.0 + right, top + 11.0, 184.0, 34.0),
             "Game version",
-            "Arma 3  (x64)",
+            &versions[current],
             None,
-            &["Arma 3  (x64)".into()],
-        );
+            &versions,
+        ) {
+            let mut settings = self.options.settings.clone();
+            settings.battleye = index == 1;
+            self.save_settings(settings);
+        }
         let ready = self.blocker.is_none() && !self.scanning;
         let start = kit::button("Start Game")
             .icon("play")

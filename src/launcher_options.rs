@@ -19,6 +19,11 @@ pub struct SavedServer {
 #[serde(default, rename_all = "camelCase")]
 pub struct LauncherSettings {
     pub profile: Option<String>,
+    /// Chosen by hand. `None` uses the installation Steam reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_directory: Option<String>,
+    /// Windows only: Proton's BattlEye needs Steam itself to start the game.
+    pub battleye: bool,
     pub no_launcher: bool,
     pub no_splash: bool,
     pub skip_intro: bool,
@@ -53,6 +58,8 @@ impl Default for LauncherSettings {
     fn default() -> Self {
         Self {
             profile: None,
+            game_directory: None,
+            battleye: false,
             no_launcher: true,
             no_splash: true,
             skip_intro: true,
@@ -260,6 +267,13 @@ pub(crate) fn arguments(settings: &LauncherSettings) -> Vec<String> {
 }
 
 fn validate(settings: &LauncherSettings) -> Result<(), String> {
+    if settings
+        .game_directory
+        .as_ref()
+        .is_some_and(|path| !Path::new(path).is_absolute())
+    {
+        return Err("the Arma 3 folder must be a full path".into());
+    }
     if settings.cpu_count == Some(0) {
         return Err("CPU count must be greater than zero".into());
     }

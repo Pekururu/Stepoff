@@ -8,11 +8,21 @@ use std::time::Duration;
 
 use crate::model::{LaunchAddonInput, LaunchAddonKind, ProcessLaunchResult};
 
+pub const GAME: &str = "arma3_x64.exe";
+const BATTLEYE: &str = "arma3battleye.exe";
+
+fn uses_battleye(settings: &crate::launcher_options::LauncherSettings) -> bool {
+    cfg!(windows) && settings.battleye
+}
+
 pub fn ready() -> Result<crate::steam::ArmaInstallation, String> {
-    let installation =
-        crate::steam::discover_arma().ok_or_else(|| "Arma 3 was not found".to_owned())?;
-    if !installation.game_directory.join("arma3_x64.exe").is_file() {
-        return Err("arma3_x64.exe was not found".into());
+    let installation = crate::steam::discover_arma()
+        .ok_or_else(|| "Arma 3 was not found. Choose its folder in Launcher Options.".to_owned())?;
+    if !installation.game_directory.join(GAME).is_file() {
+        return Err(format!(
+            "{GAME} was not found in {}",
+            installation.game_directory.display()
+        ));
     }
     #[cfg(target_os = "linux")]
     if !installation.prefix_directory.join("pfx/drive_c").is_dir() {
@@ -32,7 +42,15 @@ pub fn launch(
 ) -> Result<ProcessLaunchResult, String> {
     let settings = crate::launcher_options::load()?;
     let installation = ready()?;
-    let executable = installation.game_directory.join("arma3_x64.exe");
+    let battleye = uses_battleye(&settings);
+    let executable = installation
+        .game_directory
+        .join(if battleye { BATTLEYE } else { GAME });
+    if battleye && !executable.is_file() {
+        return Err(format!(
+            "{BATTLEYE} was not found. Verify Arma's files in Steam, or pick the version without BattlEye."
+        ));
+    }
 
     let allowed_mods: HashSet<PathBuf> = crate::sources::catalog()
         .unwrap_or_default()
@@ -118,7 +136,10 @@ pub fn launch(
         .spawn()
         .map_err(|error| error.to_string())?;
     std::thread::sleep(Duration::from_millis(1500));
-    if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+    // BattlEye's starter hands over to the game and may be done by now.
+    if let Some(status) = child.try_wait().map_err(|error| error.to_string())?
+        && !(battleye && status.success())
+    {
         return Err(format!(
             "Arma exited during startup with {status}. See {}",
             log.display()
@@ -149,6 +170,10 @@ fn launch_arguments(
     hide_password: bool,
 ) -> Result<Vec<String>, String> {
     let mut arguments = crate::launcher_options::arguments(settings);
+    if uses_battleye(settings) {
+        // Update BattlEye, then start the game with everything that follows.
+        arguments.splice(0..0, ["2".into(), "1".into()]);
+    }
     if let Some(profile) = player_profile.filter(|value| !value.is_empty()) {
         crate::launcher_options::validate_profile(profile)?;
         if !settings
@@ -204,8 +229,15 @@ pub fn command_preview(
         selection.player_profile.as_deref(),
         true,
     )?;
+    let mut executable = view.environment.executable.clone();
+    if uses_battleye(&view.settings) {
+        executable = executable.map(|path| {
+            let path = std::path::Path::new(&path).with_file_name(BATTLEYE);
+            path.to_string_lossy().into_owned()
+        });
+    }
     Ok(crate::launcher_options::format_command(
-        view.environment.executable.as_deref(),
+        executable.as_deref(),
         &args,
     ))
 }
@@ -309,6 +341,20 @@ mod argument_tests {
         assert!(!process_running("stepoff-not-running.exe"));
     }
     use crate::launcher_options::{LauncherSettings, SavedServer};
+
+    #[test]
+    fn battleye_arguments_come_first_and_only_on_windows() {
+        let settings = LauncherSettings {
+            battleye: true,
+            ..Default::default()
+        };
+        let arguments = launch_arguments(&settings, &[], None, None, false).unwrap();
+        assert_eq!(
+            arguments.starts_with(&["2".into(), "1".into()]),
+            cfg!(windows)
+        );
+        assert!(arguments.contains(&"-noSplash".into()));
+    }
 
     #[test]
     fn preview_preserves_selection_and_masks_server_password() {
