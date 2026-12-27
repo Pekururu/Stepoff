@@ -1,8 +1,8 @@
-name: Linux
+name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
@@ -10,12 +10,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: linux-${{ github.ref }}
+  group: tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   lint:
-    runs-on: ubuntu-24.04
+    name: Lint on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Linux, runner: ubuntu-24.04 }
+          - { system: Windows, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -26,7 +33,29 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
 
-  test:
+  windows:
+    name: Windows tests
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      STEPOFF_SHOTS: ${{ github.workspace }}/shots
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: mkdir shots
+      - run: cargo test --locked --no-fail-fast
+      - name: Build the release program
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-windows
+          path: shots
+          retention-days: 7
+
+  linux:
+    name: Linux tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -53,6 +82,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
+          name: screenshots-linux
           path: shots
           retention-days: 7
