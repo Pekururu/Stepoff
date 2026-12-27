@@ -166,11 +166,23 @@ impl App {
         {
             self.open_modsets();
         }
-        for (label, x) in [("Import HTML", 1050.0), ("Export HTML", 1159.0)] {
-            kit::button(label)
-                .enabled(false)
-                .show(ui, rect(x + shift, top, 101.0, 36.0))
-                .on_hover_text("Not available yet");
+        if kit::button("Import HTML")
+            .enabled(!self.scanning)
+            .show(ui, rect(1050.0 + shift, top, 101.0, 36.0))
+            .on_hover_text(
+                "Add a group from an Arma 3 Launcher preset. You can also drop the file here.",
+            )
+            .clicked()
+        {
+            self.open_preset();
+        }
+        if kit::button("Export HTML")
+            .enabled(!self.scanning && !self.modline.is_empty())
+            .show(ui, rect(1159.0 + shift, top, 101.0, 36.0))
+            .on_hover_text("Save the selected addons as an Arma 3 Launcher preset")
+            .clicked()
+        {
+            self.save_preset();
         }
     }
 

@@ -32,5 +32,4 @@ screenshots of every screen.
 
 ## Not built yet
 
-Server ping and player counts, starting your own external apps, modset HTML
-import and export, launcher profiles, BattlEye on Linux, and installers.
+Starting your own external apps, launcher profiles, BattlEye on Linux, and installers.

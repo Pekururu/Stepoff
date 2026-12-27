@@ -31,8 +31,9 @@ use suppaftp::{FtpError, FtpStream, types::FileType};
 use url::Url;
 
 use crate::model::{
-    AddonCatalogEntry, CheckPhase, CheckProgress, ManifestSummary, PublishedModset, RepositoryInfo,
-    RepositorySnapshot, SyncAction, SyncPhase, SyncPlan, SyncPlanItem, SyncProgress, SyncResult,
+    AddonCatalogEntry, CheckPhase, CheckProgress, ManifestSummary, PublishedModset,
+    PublishedServer, RepositoryInfo, RepositorySnapshot, SyncAction, SyncPhase, SyncPlan,
+    SyncPlanItem, SyncProgress, SyncResult,
 };
 
 const MAX_AUTOCONFIG_SIZE: usize = 1024 * 1024;
@@ -187,6 +188,7 @@ impl SyncCoordinator {
 
 struct RepositoryEndpoint {
     info: RepositoryInfo,
+    servers: Vec<PublishedServer>,
     login: String,
     password: String,
 }
@@ -221,6 +223,7 @@ pub async fn inspect(source_url: &str) -> Result<RepositorySnapshot, RepositoryE
         repository: endpoint.info,
         manifest: manifest.summary,
         published_modsets,
+        published_servers: endpoint.servers,
         addons,
     })
 }

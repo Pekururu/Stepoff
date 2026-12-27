@@ -161,6 +161,14 @@ fn repository_is_added_checked_and_downloaded() {
         b"fixture data"
     );
 
+    // So does the server it publishes.
+    click(&mut harness, "Online");
+    click(&mut harness, "Add 1 from Repos");
+    let servers = stepoff::launcher_options::view().unwrap().settings.servers;
+    assert_eq!(servers[0].name, "Unit Server");
+    assert!(harness.query_by_label("Add 1 from Repos").is_none());
+    shot(&mut harness, "online-from-repo");
+
     // The second published modset, Unit, becomes an addon group.
     click(&mut harness, "Addons");
     click(&mut harness, "Modsets");

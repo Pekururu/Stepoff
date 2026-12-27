@@ -68,7 +68,9 @@ def event(name, addons, dlc=None):
 protocol_type = b'\x7e' + descriptor('test.ProtocolType', [], 0x12) + string('FTP')
 protocol = obj('test.Protocol', [('L', 'url', string('repo.example.test')), ('L', 'port', string('21')),
     ('L', 'login', string('fixture-user')), ('L', 'password', string('not-a-real-password')), ('L', 'protocolType', protocol_type)])
-autoconfig = obj(PREFIX + 'AutoConfig', [('L', 'repositoryName', string('Synthetic repository')), ('L', 'protocole', protocol)])
+server = obj('fr.soe.a3s.domain.configration.FavoriteServer', [('I', 'port', 2302), ('L', 'name', string('Unit Server')),
+    ('L', 'ipAddress', string('192.0.2.7')), ('L', 'password', string('fixture-join'))])
+autoconfig = obj(PREFIX + 'AutoConfig', [('L', 'favoriteServers', array([server])), ('L', 'repositoryName', string('Synthetic repository')), ('L', 'protocole', protocol)])
 manifest = directory('root', [
     directory('collection', [directory('@Alpha', [directory('addons', [leaf('example.pbo', b'fixture data')]), leaf('empty.txt', b'')], True)]),
     directory('@Bravo', [leaf('file.pbo', b'bravo')], True),

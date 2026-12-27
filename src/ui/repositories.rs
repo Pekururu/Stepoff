@@ -19,8 +19,8 @@ use super::{
 use crate::{
     addon_groups::{AddonGroup, GroupSource},
     model::{
-        CheckPhase, CheckProgress, PublishedModset, RepositorySnapshot, SyncPhase, SyncPlan,
-        SyncProgress, SyncResult,
+        CheckPhase, CheckProgress, PublishedModset, PublishedServer, RepositorySnapshot, SyncPhase,
+        SyncPlan, SyncProgress, SyncResult,
     },
     repository::{self, SyncControl, SyncCoordinator},
     repository_store::{self, SavedRepository},
@@ -119,6 +119,13 @@ impl State {
                 (saved.clone(), modsets)
             })
             .collect()
+    }
+
+    pub fn servers(&self) -> impl Iterator<Item = &PublishedServer> {
+        self.details
+            .values()
+            .filter_map(|detail| detail.snapshot.as_ref())
+            .flat_map(|snapshot| &snapshot.published_servers)
     }
 
     fn working_on(&self, id: &str) -> bool {
@@ -459,19 +466,7 @@ impl App {
             group.addon_ids = ids;
             group.id.clone()
         } else {
-            let base = match modset.name.trim() {
-                "" => "Repository modset",
-                name => name,
-            };
-            let mut name = base.to_owned();
-            let mut suffix = 2;
-            while groups
-                .iter()
-                .any(|group| group.name.eq_ignore_ascii_case(&name))
-            {
-                name = format!("{base} {suffix}");
-                suffix += 1;
-            }
+            let name = self.free_group_name(&modset.name, "Repository modset");
             let id = new_id("group");
             groups.push(AddonGroup {
                 id: id.clone(),

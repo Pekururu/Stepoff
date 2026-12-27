@@ -1,5 +1,7 @@
 //! Online and External Apps.
 
+use std::collections::HashMap;
+
 use eframe::egui::{Align, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
 
 use super::{
@@ -7,17 +9,83 @@ use super::{
     addons::empty,
     dialogs::{Confirm, Dialog, ServerForm},
     kit::{self, Font, rect},
+    new_id,
+};
+use crate::{
+    launcher_options::{self, SavedServer},
+    server_query::{self, ServerStatus},
 };
 
 #[derive(Default)]
 pub(super) struct State {
     selected: Option<String>,
+    /// By `address:port`; `None` while the answer is on its way.
+    statuses: HashMap<String, Option<Result<ServerStatus, String>>>,
+    asked_repositories: bool,
 }
 
+impl State {
+    pub fn set_status(&mut self, server: String, result: Result<ServerStatus, String>) {
+        self.statuses.insert(server, Some(result));
+    }
+}
+
+fn key(server: &SavedServer) -> String {
+    format!("{}:{}", server.address, server.port)
+}
+
+#[cfg(not(target_os = "linux"))]
 const NOT_YET: &str = "Not available yet";
 
 impl App {
+    /// Asks every server that has no answer yet.
+    fn query_servers(&mut self) {
+        for server in &self.options.settings.servers {
+            let key = key(server);
+            if self.online.statuses.contains_key(&key) {
+                continue;
+            }
+            self.online.statuses.insert(key.clone(), None);
+            let worker = self.worker.clone();
+            let (address, port) = (server.address.clone(), server.port);
+            std::thread::spawn(move || {
+                let result = server_query::query(&address, port);
+                worker.send(super::Event::Server(key, result));
+            });
+        }
+    }
+
+    /// Servers the repositories publish that are not in the list yet.
+    fn new_servers(&self) -> Vec<SavedServer> {
+        let mut known = self
+            .options
+            .settings
+            .servers
+            .iter()
+            .map(key)
+            .collect::<Vec<_>>();
+        let mut found = Vec::new();
+        for published in self.repositories.servers() {
+            let server = SavedServer {
+                id: format!("{}-{}", new_id("server"), found.len()),
+                name: published.name.chars().take(80).collect(),
+                address: published.address.clone(),
+                port: published.port,
+                password: published.password.clone(),
+            };
+            if !known.contains(&key(&server)) {
+                known.push(key(&server));
+                found.push(server);
+            }
+        }
+        found
+    }
+
     pub(super) fn online_screen(&mut self, ui: &mut Ui, body: Rect) {
+        self.query_servers();
+        if !std::mem::replace(&mut self.online.asked_repositories, true) {
+            self.connect_all();
+        }
         let (top, shift) = (body.top(), body.right() - 1260.0);
         kit::tab(
             ui,
@@ -45,11 +113,33 @@ impl App {
                     .find(|server| server.id == id)
                     .cloned()
             });
-        kit::button("Refresh Ping")
+        let new_servers = self.new_servers();
+        if !new_servers.is_empty()
+            && kit::button(&format!("Add {} from Repos", new_servers.len()))
+                .show(ui, rect(686.0 + shift, top, 150.0, 36.0))
+                .on_hover_text("Servers your repositories publish that are not listed here yet")
+                .clicked()
+        {
+            let mut settings = self.options.settings.clone();
+            for server in new_servers {
+                settings.servers.push(server);
+                // One bad entry should not keep the others out.
+                if let Err(error) = launcher_options::check(&settings) {
+                    settings.servers.pop();
+                    self.report(Err(error));
+                }
+            }
+            self.save_settings(settings);
+        }
+        let waiting = self.online.statuses.values().any(Option::is_none);
+        if kit::button("Refresh Ping")
             .icon("refresh")
-            .enabled(false)
+            .enabled(!waiting && !self.options.settings.servers.is_empty())
             .show(ui, rect(844.0 + shift, top, 118.0, 36.0))
-            .on_hover_text(NOT_YET);
+            .clicked()
+        {
+            self.online.statuses.clear();
+        }
         if kit::button("Edit")
             .enabled(selected.is_some())
             .show(ui, rect(970.0 + shift, top, 74.0, 36.0))
@@ -106,6 +196,32 @@ impl App {
         let Some(server) = selected else { return };
         let address = format!("{}:{}", server.address, server.port);
         let bottom = details.bottom() - 62.0;
+        let status = match self.online.statuses.get(&key(&server)) {
+            Some(Some(Ok(status))) => {
+                let part = |value: &str, none: &str| match value {
+                    "" => none.to_owned(),
+                    value => value.to_owned(),
+                };
+                format!(
+                    "Mission: {}  ·  Map: {}",
+                    part(&status.mission, "none running"),
+                    part(&status.map, "unknown")
+                )
+            }
+            Some(Some(Err(error))) => format!("{error}. The server may be off or hide its status."),
+            _ => "Asking the server…".into(),
+        };
+        let line = rect(left, details.top() + 42.0, details.width() - 40.0, 22.0);
+        ui.interact(line, ui.id().with("server-status"), Sense::hover())
+            .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &status));
+        kit::text(
+            ui,
+            line,
+            &status,
+            Font::Medium.id(12.0),
+            kit::TEXT,
+            Align::Min,
+        );
         kit::text(
             ui,
             rect(left, bottom, details.width() - 420.0, 36.0),
@@ -151,17 +267,20 @@ impl App {
             (
                 Rect::from_min_max(
                     pos2(row.left() + 22.0, row.top()),
-                    pos2(row.right() - 640.0, row.bottom()),
+                    pos2(row.right() - 770.0, row.bottom()),
                 ),
-                from_right(640.0, 220.0),
-                from_right(880.0, 60.0),
-                from_right(970.0, 90.0),
+                from_right(510.0, 180.0),
+                from_right(700.0, 60.0),
+                [from_right(770.0, 80.0), from_right(860.0, 80.0)],
+                from_right(960.0, 90.0),
             )
         };
-        let (name, address, port, access) = columns(header);
+        let (name, address, port, [ping, players], access) = columns(header);
         kit::column(ui, name, "SERVER NAME", Align::Min);
         kit::column(ui, address, "IP ADDRESS", Align::Min);
         kit::column(ui, port, "PORT", Align::Min);
+        kit::column(ui, ping, "PING", Align::Min);
+        kit::column(ui, players, "PLAYERS", Align::Min);
         kit::column(ui, access, "ACCESS", Align::Min);
         kit::column(
             ui,
@@ -187,7 +306,7 @@ impl App {
                     WidgetInfo::labeled(WidgetType::Button, true, format!("Server {}", server.name))
                 });
                 kit::row_background(ui, row, active, active, response.hovered());
-                let (name, address, port, access) = columns(row);
+                let (name, address, port, [ping, players], access) = columns(row);
                 kit::text(
                     ui,
                     name,
@@ -212,6 +331,18 @@ impl App {
                     kit::MUTED,
                     Align::Min,
                 );
+                let (delay, count, color) = match self.online.statuses.get(&key(&server)) {
+                    Some(Some(Ok(status))) => (
+                        format!("{} ms", status.ping),
+                        format!("{}/{}", status.players, status.max_players),
+                        kit::TEXT,
+                    ),
+                    Some(Some(Err(error))) => (error.clone(), "—".into(), kit::MUTED),
+                    _ => ("…".into(), "…".into(), kit::MUTED),
+                };
+                for (place, value) in [(ping, &delay), (players, &count)] {
+                    kit::text(ui, place, value, Font::Medium.id(11.5), color, Align::Min);
+                }
                 if server.password.is_some() {
                     kit::icon(ui, kit::inset(access, 0.0, 14.0, 14.0), "lock", kit::MUTED);
                     kit::text(

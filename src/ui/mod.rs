@@ -6,6 +6,7 @@ mod launcher;
 mod linux;
 mod online;
 mod options;
+mod presets;
 mod repositories;
 
 use std::{
@@ -24,6 +25,7 @@ use crate::{
     launch_selection::{self, LaunchSelection},
     launcher_options::{self, SavedServer},
     model::{LaunchAddonInput, LaunchAddonKind, LauncherEnvironment, LauncherOptionsView},
+    server_query::ServerStatus,
     sources::{self, AddonSource, DiscoveredAddon},
 };
 use kit::{Font, rect};
@@ -119,6 +121,8 @@ enum Event {
     Launched(Result<(), String>),
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
+    Preset(presets::Event),
+    Server(String, Result<ServerStatus, String>),
     #[cfg(target_os = "linux")]
     Linux(linux::Event),
 }
@@ -434,6 +438,8 @@ impl App {
                 }
                 Event::Folder(_, None) => {}
                 Event::Repository(event) => self.repository_event(event),
+                Event::Preset(event) => self.preset_event(event),
+                Event::Server(server, result) => self.online.set_status(server, result),
                 #[cfg(target_os = "linux")]
                 Event::Linux(event) => self.linux_event(event),
             }
@@ -999,6 +1005,17 @@ impl App {
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F5)) {
             self.scan();
+        }
+        let dropped = ctx.input(|input| {
+            let files = &input.raw.dropped_files;
+            files.iter().find_map(|file| file.path.clone())
+        });
+        if let Some(path) = dropped
+            && !self.scanning
+            && self.dialog.is_none()
+        {
+            self.screen = Screen::Addons;
+            self.drop_preset(&path);
         }
     }
 }

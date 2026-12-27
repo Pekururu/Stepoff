@@ -43,9 +43,39 @@ pub(super) fn decode_autoconfig(
             anonymous: login.is_empty() || login.eq_ignore_ascii_case("anonymous"),
             source_url: source_url.to_owned(),
         },
+        servers: published_servers(&root)?,
         login,
         password,
     })
+}
+
+/// Entries that name no usable address or port are left out.
+fn published_servers(root: &ObjectData) -> Result<Vec<PublishedServer>, RepositoryError> {
+    let field = "favoriteServers";
+    if root.get_field(field).and_then(Value::object_data).is_none() {
+        return Ok(Vec::new());
+    }
+    let servers = list_field(root, field)?;
+    Ok(servers
+        .into_iter()
+        .filter_map(|value| {
+            let server = value.object_data()?;
+            let text = |name| {
+                optional_string_field(server, name)
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            };
+            let address = text("ipAddress")?;
+            Some(PublishedServer {
+                name: text("name").unwrap_or_else(|| address.clone()),
+                port: u16::try_from(int_field(server, "port").ok()?)
+                    .ok()
+                    .filter(|port| *port > 0)?,
+                password: text("password"),
+                address,
+            })
+        })
+        .collect())
 }
 
 pub(super) fn decode_manifest(bytes: &[u8]) -> Result<SyncManifest, RepositoryError> {

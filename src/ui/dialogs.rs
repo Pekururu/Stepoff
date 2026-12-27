@@ -7,7 +7,9 @@ use eframe::egui::{self, Align, Context, Key, Modifiers, Rect, Sense, Ui, pos2, 
 use super::{
     App, FolderTarget, Screen, addon_name,
     kit::{self, Font, rect},
-    new_id, server_label,
+    new_id,
+    presets::Missing,
+    server_label,
 };
 use crate::{addon_groups::AddonGroup, launcher_options::SavedServer, sources};
 
@@ -16,6 +18,7 @@ pub(super) enum Dialog {
     Server(ServerForm),
     Repository(RepositoryForm),
     Modsets,
+    Missing(Missing),
     Confirm(Confirm),
 }
 
@@ -111,6 +114,7 @@ impl App {
                 Dialog::Server(form) => self.server_dialog(ctx, form),
                 Dialog::Repository(form) => self.repository_dialog(ctx, form),
                 Dialog::Modsets => self.modsets_dialog(ctx),
+                Dialog::Missing(missing) => missing_dialog(ctx, missing),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
             };
             // An action inside the dialog may have opened the next one.
@@ -842,6 +846,73 @@ enum Answer {
 }
 
 /// Paints the title; returns where the content below it starts.
+fn missing_dialog(ctx: &Context, missing: Missing) -> Option<Dialog> {
+    let mut close = false;
+    let closed = kit::modal(ctx, "missing", vec2(560.0, 440.0), |ui, area| {
+        let count = kit::count(missing.items.len(), "addon");
+        let y = title_row(ui, area, &format!("{count} not found"));
+        kit::paragraph(
+            ui,
+            rect(area.left() + 24.0, y - 10.0, area.width() - 48.0, 34.0),
+            &format!(
+                "{} also uses these. Download them, then import the preset again.",
+                missing.group
+            ),
+            kit::MUTED,
+        );
+        let list = Rect::from_min_max(
+            pos2(area.left(), y + 26.0),
+            pos2(area.right(), area.bottom() - 60.0),
+        );
+        kit::scroll(ui, list, "missing-list", |ui| {
+            for (index, (name, link)) in missing.items.iter().enumerate() {
+                let (row, _) = kit::row(ui, 40.0, Sense::hover());
+                kit::text(
+                    ui,
+                    Rect::from_min_max(
+                        pos2(row.left() + 24.0, row.top()),
+                        pos2(row.right() - 160.0, row.bottom()),
+                    ),
+                    name,
+                    Font::Medium.id(12.5),
+                    kit::TEXT,
+                    Align::Min,
+                );
+                let place = kit::inset_right(row, 24.0, 116.0, 28.0);
+                match link {
+                    Some(link) => {
+                        if kit::button("Open in Steam")
+                            .size(11.5)
+                            .salt(index)
+                            .show(ui, place)
+                            .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+                        }
+                    }
+                    None => {
+                        kit::text(
+                            ui,
+                            place,
+                            "Local mod",
+                            Font::Regular.id(11.0),
+                            kit::MUTED,
+                            Align::Max,
+                        );
+                    }
+                }
+            }
+        });
+        close = kit::button("Close")
+            .show(
+                ui,
+                rect(area.right() - 114.0, area.bottom() - 48.0, 90.0, 34.0),
+            )
+            .clicked();
+    });
+    (!closed && !close).then_some(Dialog::Missing(missing))
+}
+
 fn title_row(ui: &Ui, area: Rect, title: &str) -> f32 {
     kit::text(
         ui,

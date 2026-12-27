@@ -8,10 +8,12 @@ pub mod launch_selection;
 pub mod launcher_options;
 pub mod model;
 pub mod persistence;
+pub mod preset;
 #[cfg(target_os = "linux")]
 mod process;
 pub mod repository;
 pub mod repository_store;
+pub mod server_query;
 pub mod sources;
 pub mod steam;
 pub mod ui;

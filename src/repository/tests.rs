@@ -437,6 +437,16 @@ mod compatibility_tests {
         let public = serde_json::to_string(&endpoint.info).unwrap();
         assert!(!public.contains("fixture-user"));
         assert!(!public.contains("not-a-real-password"));
+        let [server] = &endpoint.servers[..] else {
+            panic!("one server expected");
+        };
+        assert_eq!((&*server.address, server.port), ("192.0.2.7", 2302));
+        assert_eq!(server.password.as_deref(), Some("fixture-join"));
+        assert!(
+            !serde_json::to_string(server)
+                .unwrap()
+                .contains("fixture-join")
+        );
     }
     #[test]
     fn decodes_sync_tree_and_catalog() {

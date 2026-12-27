@@ -5,7 +5,7 @@ mod common;
 
 use std::{fs, path::Path};
 
-use common::{click, settle, shot};
+use common::{click, settle, shot, wait_for};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::kittest::Queryable;
 use stepoff::{addon_groups, launch_selection};
@@ -21,6 +21,19 @@ fn mod_folder(root: &Path, name: &str, version: &str, size: usize) -> String {
     .unwrap();
     let path = fs::canonicalize(folder).unwrap();
     format!("path:{}", path.display())
+}
+
+/// Answers status queries like a game server; returns its game port.
+fn game_server() -> u16 {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port() - 1;
+    std::thread::spawn(move || {
+        while let Ok((_, from)) = socket.recv_from(&mut [0; 64]) {
+            let info = b"\xff\xff\xff\xffI\x11Local\0Altis\0Arma3\0Op Dawn\0\0\0\x20\x40\0";
+            let _ = socket.send_to(info, from);
+        }
+    });
+    port
 }
 
 #[test]
@@ -64,7 +77,7 @@ fn imports_armasync_settings_and_edits_them() {
     fs::write(game.join("arma3_x64.exe"), "").unwrap();
     fs::write(
         old.join("launcher.toml"),
-        format!("gameDirectory = {:?}\nnoSplash = true\n\n[[servers]]\nid = \"s1\"\nname = \"Main\"\naddress = \"192.0.2.1\"\nport = 2302\npassword = \"secret\"\n", game),
+        format!("gameDirectory = {:?}\nnoSplash = true\n\n[[servers]]\nid = \"s1\"\nname = \"Main\"\naddress = \"192.0.2.1\"\nport = 2302\npassword = \"secret\"\n\n[[servers]]\nid = \"s2\"\nname = \"Local\"\naddress = \"127.0.0.1\"\nport = {}\n", game, game_server()),
     )
     .unwrap();
 
@@ -119,6 +132,34 @@ fn imports_armasync_settings_and_edits_them() {
     settle(&mut harness);
     assert_eq!(modline(), [&*ids[0], &*ids[1], &*ids[2], &*ids[3]]);
 
+    // A preset dropped on the window becomes a group; what is missing is listed.
+    let html = temp.path().join("preset.html");
+    let preset = stepoff::preset::Preset {
+        name: "Test".into(),
+        mods: [("ACE", "@ace", None), ("Nope", "", Some(123))]
+            .map(|(name, folder, workshop_id)| stepoff::preset::PresetMod {
+                name: name.into(),
+                folder: Some(folder.into()),
+                workshop_id,
+            })
+            .into(),
+        dlcs: Vec::new(),
+    };
+    fs::write(&html, stepoff::preset::render(&preset)).unwrap();
+    harness
+        .input_mut()
+        .dropped_files
+        .push(eframe::egui::DroppedFile {
+            path: Some(html),
+            ..Default::default()
+        });
+    settle(&mut harness);
+    shot(&mut harness, "preset-missing");
+    click(&mut harness, "Close");
+    let groups = addon_groups::list().unwrap();
+    assert_eq!(groups[2].name, "Test 2");
+    assert_eq!(groups[2].addon_ids, [ids[1].clone()]);
+
     click(&mut harness, "List");
     shot(&mut harness, "addons-list");
     click(&mut harness, "DLC");
@@ -151,7 +192,14 @@ fn imports_armasync_settings_and_edits_them() {
     assert_eq!(settings().settings.game_directory, None);
 
     click(&mut harness, "Online");
+    click(&mut harness, "Server Local");
+    wait_for(&mut harness, "Mission: Op Dawn  ·  Map: Altis");
     click(&mut harness, "Server Main");
+    wait_for(
+        &mut harness,
+        "No reply. The server may be off or hide its status.",
+    );
+    click(&mut harness, "Server Local");
     shot(&mut harness, "online");
     click(&mut harness, "Add Server");
     shot(&mut harness, "server-dialog");

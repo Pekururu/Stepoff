@@ -18,6 +18,7 @@ pub struct RepositorySnapshot {
     pub repository: RepositoryInfo,
     pub manifest: ManifestSummary,
     pub published_modsets: Vec<PublishedModset>,
+    pub published_servers: Vec<PublishedServer>,
     pub addons: Vec<AddonCatalogEntry>,
 }
 
@@ -39,6 +40,16 @@ pub struct PublishedModset {
     pub description: String,
     pub addons: Vec<String>,
     pub userconfig_folders: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedServer {
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    #[serde(skip)]
+    pub password: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
