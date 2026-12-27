@@ -57,7 +57,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         .map_err(|error| format!("could not save {}: {error}", path.display()))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("invalid config path"))?;

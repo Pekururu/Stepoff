@@ -69,6 +69,7 @@ fn updates_from_a_release() {
     let mut app = start();
     wait_for(&mut app, "Update to 99.0.0");
     if cfg!(windows) {
+        wait_for(&mut app, "Skip");
         app.get_by_label("Skip").click();
         common::settle(&mut app);
         shot(&mut app, "update-offered");

@@ -39,6 +39,10 @@ pub struct LauncherSettings {
     pub max_memory: Option<u32>,
     pub max_vram: Option<u32>,
     pub malloc: Option<String>,
+    /// At most one of these three; see `keep_one_display_mode`. The first two are not
+    /// startup parameters but go through `display_mode`.
+    pub fullscreen: bool,
+    pub borderless: bool,
     pub windowed: bool,
     pub no_logs: bool,
     pub headless_client: bool,
@@ -77,6 +81,8 @@ impl Default for LauncherSettings {
             max_memory: None,
             max_vram: None,
             malloc: None,
+            fullscreen: false,
+            borderless: false,
             windowed: false,
             no_logs: false,
             headless_client: false,
@@ -94,6 +100,18 @@ impl Default for LauncherSettings {
 }
 
 impl LauncherSettings {
+    /// Makes the display modes exclude each other after one was ticked.
+    pub fn keep_one_display_mode(&mut self, before: &Self) {
+        let fullscreen = self.fullscreen && !before.fullscreen;
+        let borderless = self.borderless && !before.borderless;
+        let windowed = self.windowed && !before.windowed;
+        if fullscreen || borderless || windowed {
+            self.fullscreen = fullscreen;
+            self.borderless = borderless;
+            self.windowed = windowed;
+        }
+    }
+
     /// These settings with the startup options of `other`. The game folder,
     /// servers, known players and Stepoff's own behaviour are kept.
     pub fn with_startup_options(&self, other: &Self) -> Self {

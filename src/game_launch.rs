@@ -103,6 +103,7 @@ pub fn launch(
         player_profile.as_deref(),
         false,
     )?;
+    crate::display_mode::apply(&settings, &installation)?;
     on_step(LaunchStep::Steam);
     #[cfg(target_os = "linux")]
     ensure_steam_running()?;

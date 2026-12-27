@@ -85,6 +85,13 @@ pub struct DetectedDlc {
     pub status: DlcStatus,
 }
 
+impl DetectedDlc {
+    /// Its ID in addon groups.
+    pub fn id(&self) -> String {
+        format!("dlc:{}", self.handle)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DlcStatus {

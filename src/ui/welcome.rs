@@ -9,7 +9,7 @@ use super::{
     kit::{self, Font, rect},
     trail,
 };
-use crate::sources;
+use crate::sources::{self, SourceKind};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -54,8 +54,10 @@ impl App {
     pub(super) fn first_start(&self) -> bool {
         self.welcome
             && !self.scanning
-            && self.sources.is_empty()
-            && self.catalog.is_empty()
+            && self
+                .sources
+                .iter()
+                .all(|source| source.kind == SourceKind::Workshop)
             && self.repositories.saved.is_empty()
             && self.config_error.is_none()
     }
@@ -145,7 +147,14 @@ impl App {
                 .show(ui, place(204.0, 178.0))
                 .clicked()
             {
-                self.change_sources(sources::add_workshop());
+                // Usually connected already; then there is nothing left to do.
+                if self.sources.is_empty() {
+                    let result = sources::add_workshop();
+                    self.welcome = result.is_err();
+                    self.change_sources(result);
+                } else {
+                    self.welcome = false;
+                }
             }
             if kit::button("Pick a mod folder")
                 .show(ui, place(390.0, 130.0))

@@ -26,6 +26,24 @@ pub fn isolate(home: &Path) -> std::path::PathBuf {
     config
 }
 
+/// A Steam library with Arma 3 in `home`, chosen in Stepoff's settings, so that
+/// a test does not find the one of this computer. Returns its Workshop folder,
+/// which does not exist yet.
+pub fn library(home: &Path) -> std::path::PathBuf {
+    let steamapps = home.join("steamapps");
+    let game = steamapps.join("common/Arma 3");
+    let settings = home.join("config/stepoff");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(game.join("arma3_x64.exe"), "").unwrap();
+    std::fs::write(
+        settings.join("launcher.toml"),
+        format!("gameDirectory = {:?}\n", game.display().to_string()),
+    )
+    .unwrap();
+    steamapps.join("workshop/content/107410")
+}
+
 pub fn start() -> Harness<'static, App> {
     // egui_kittest 0.32 clicks at physical coordinates: keep the scale at 1.
     let mut harness = Harness::builder()

@@ -30,14 +30,14 @@ You need Arma 3 on Steam. There is no Linux package yet.
 
 - **Coming from Arma3Sync?** Choose **Import** on the first start, or **Tools > Import from Arma3Sync** later. This copies your repositories, servers, addon groups and profiles, and leaves Arma3Sync as it was. The original and the [fork](https://github.com/vpzbrig21/Arma3Sync) both work.
 - **New to your unit?** Choose **Add a repository** and paste the address your unit gave you.
-- **Only Workshop mods?** Choose **Use Steam Workshop mods**.
+- **Only Workshop mods?** Choose **Use Steam Workshop mods**. A new installation finds your subscribed mods by itself; you can remove them from the list under **Addon Options**.
 
 Then tick an addon group, pick a server at the bottom and press **Start Game**.
 
 ## Features
 
 - **Repositories** check for updates and download only the files that changed. An update also deletes files your unit removed from its mods. You can pause a download and choose a folder for each repository.
-- **Addons** shows your mods in their folders. Drag a mod or a whole folder onto a group, and tick the groups you want to load.
+- **Addons** shows your mods in their folders, and your DLC. Drag a mod, a DLC or a whole folder onto a group, and tick the groups you want to load.
 - **Modsets** turns the modsets your unit publishes into addon groups. **Import HTML** and **Export HTML** share presets with the official Arma 3 Launcher.
 - **Addon Options** sets which folders are searched and the order in which mods load. Drag to reorder.
 - **Online** shows ping, players and mission before you join.

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     addon_groups::AddonGroup,
-    dlc::DlcStatus,
+    dlc::{DetectedDlc, DlcStatus},
     sources::{DiscoveredAddon, SourceStatus},
 };
 
@@ -22,7 +22,6 @@ pub(super) struct State {
     pub open_sources: HashSet<String>,
     pub open_groups: HashSet<String>,
     list: bool,
-    dlc: bool,
     pub selected: Option<String>,
     sort: Sort,
     descending: bool,
@@ -33,7 +32,6 @@ pub(super) struct State {
 impl State {
     pub fn reveal(&mut self, id: String) {
         self.selected = Some(id);
-        self.dlc = false;
         self.reveal = true;
     }
 }
@@ -48,6 +46,36 @@ enum Sort {
 
 /// Dragged from the addon list onto a group: one addon, or a folder of them.
 struct DraggedAddons(Vec<String>);
+
+/// A row of Available Addons: an addon on disk or a DLC.
+struct Entry {
+    id: String,
+    name: String,
+    source_id: String,
+    path: Option<String>,
+}
+
+impl From<&DiscoveredAddon> for Entry {
+    fn from(addon: &DiscoveredAddon) -> Self {
+        Self {
+            id: addon.id.clone(),
+            name: addon_name(addon).to_owned(),
+            source_id: addon.source_id.clone(),
+            path: Some(addon.path.clone()),
+        }
+    }
+}
+
+impl From<&DetectedDlc> for Entry {
+    fn from(dlc: &DetectedDlc) -> Self {
+        Self {
+            id: dlc.id(),
+            name: dlc.name.clone(),
+            source_id: DLC_FOLDER.into(),
+            path: dlc.directory.clone(),
+        }
+    }
+}
 
 enum GroupAction {
     Toggle(String, bool),
@@ -145,6 +173,7 @@ impl App {
         let sources = self.sources.iter().map(|source| source.id.clone());
         let folders = sources
             .chain(self.catalog.iter().flat_map(folder_keys))
+            .chain([DLC_FOLDER.to_owned()])
             .collect::<HashSet<_>>();
         let expanded = self.addons.open_groups.len() >= self.groups.len()
             && folders
@@ -198,57 +227,36 @@ impl App {
     fn available_pane(&mut self, ui: &mut Ui, pane: Rect) {
         kit::fill(ui, pane, kit::colors().surface);
         let top = pane.top() + 8.0;
-        if kit::tab(
+        kit::tab(
             ui,
             rect(pane.left() + 16.0, top, 152.0, 28.0),
             "Available Addons",
             None,
-            !self.addons.dlc,
-        ) {
-            self.addons.dlc = false;
-        }
-        if kit::tab(
-            ui,
-            rect(pane.left() + 169.0, top, 71.0, 28.0),
-            "DLC",
-            None,
-            self.addons.dlc,
-        ) {
-            self.addons.dlc = true;
-        }
+            true,
+        );
         let header = rect(pane.right() - 212.0, pane.top(), 196.0, 44.0);
         let list = Rect::from_min_max(
             pos2(pane.left(), pane.top() + 44.0),
             pos2(pane.right(), pane.bottom() - 36.0),
         );
-        let (left, right) = if self.addons.dlc {
-            let active = self
-                .modline
-                .iter()
-                .filter(|id| id.starts_with("dlc:"))
-                .count();
+        let (left, right) = if self.addons.list {
             kit::caption(
                 ui,
                 header,
-                &format!("{} DLC  ·  {active} enabled", self.dlc.dlcs.len()),
-                Align::Max,
-            );
-            self.dlc_list(ui, list);
-            (
-                "Enabled DLC is added to -mod=".to_owned(),
-                format!("{active} DLC Active"),
-            )
-        } else if self.addons.list {
-            kit::caption(
-                ui,
-                header,
-                &format!("Flat list  ·  {} shown", self.catalog.len()),
+                &format!(
+                    "Flat list  ·  {} shown",
+                    self.catalog.len() + self.dlc.dlcs.len()
+                ),
                 Align::Max,
             );
             self.flat_list(ui, list);
             (
                 "Click a column header to sort".to_owned(),
-                format!("{} Total Addons", self.catalog.len()),
+                format!(
+                    "{}  ·  {} DLC",
+                    kit::count(self.catalog.len(), "addon"),
+                    self.dlc.dlcs.len()
+                ),
             )
         } else {
             kit::caption(
@@ -272,8 +280,11 @@ impl App {
                 .addons
                 .selected
                 .as_deref()
-                .and_then(|id| self.addon(id))
-                .map(|addon| plain_path(&addon.path).to_owned())
+                .and_then(|id| match self.addon(id) {
+                    Some(addon) => Some(&addon.path),
+                    None => self.dlc(id)?.directory.as_ref(),
+                })
+                .map(|path| plain_path(path).to_owned())
                 .unwrap_or_default();
             (path, "Drag to Addon Groups  →".to_owned())
         };
@@ -281,7 +292,7 @@ impl App {
             pos2(pane.left() + 16.0, pane.bottom() - 36.0),
             pos2(pane.right() - 16.0, pane.bottom()),
         );
-        let font = if self.addons.dlc || self.addons.list {
+        let font = if self.addons.list {
             Font::Regular.id(11.0)
         } else {
             Font::Mono.id(10.5)
@@ -305,17 +316,18 @@ impl App {
     }
 
     fn source_tree(&mut self, ui: &mut Ui, area: Rect) {
-        if self.sources.is_empty() && !self.scanning {
+        let dlc_open = self.addons.open_sources.contains(DLC_FOLDER);
+        if self.sources.is_empty() && !self.scanning && !dlc_open {
             empty(
                 ui,
                 area,
                 "No addon folders yet",
                 "Add one in Addon Options, or add a repository.",
             );
-            return;
         }
         let sources = self.sources.clone();
         kit::scroll(ui, area, "source-tree", |ui| {
+            self.dlc_folder(ui, dlc_open);
             for source in sources.iter().filter(|source| source.part_of.is_none()) {
                 let open = self.addons.open_sources.contains(&source.id);
                 let (row, response) = kit::row(ui, 39.0, Sense::click());
@@ -368,6 +380,26 @@ impl App {
         });
     }
 
+    /// The DLC of the game, above the folders with mods.
+    fn dlc_folder(&mut self, ui: &mut Ui, open: bool) {
+        let entries = self.dlc.dlcs.iter().map(Entry::from).collect::<Vec<_>>();
+        if entries.is_empty() {
+            return;
+        }
+        let installed = entries
+            .iter()
+            .filter(|entry| !self.is_missing(&entry.id))
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>();
+        let note = format!("{} installed", installed.len());
+        self.folder_row(ui, DLC_FOLDER, "DLC", 0.0, open, &note, &installed);
+        if open {
+            for entry in &entries {
+                self.tree_addon(ui, entry, 0);
+            }
+        }
+    }
+
     /// What is in the folder `path` of a source: addons and folders together by
     /// name, as in Arma3Sync. `addons` are all those in it at any depth.
     fn tree_folder(
@@ -394,32 +426,38 @@ impl App {
         for ((_, is_folder), (name, addons)) in entries {
             if !is_folder {
                 for addon in &addons {
-                    self.tree_addon(ui, addon, depth);
+                    self.tree_addon(ui, &addon.into(), depth);
                 }
                 continue;
             }
             let path = Path::new(path).join(&name).to_string_lossy().into_owned();
             let key = folder_key(source, &path);
             let open = self.addons.open_sources.contains(&key);
-            self.folder_row(ui, &key, &name, depth, open, &addons);
+            let indent = INDENT * (depth + 1) as f32;
+            let note = kit::count(addons.len(), "addon");
+            let ids = addons.iter().map(|addon| addon.id.clone());
+            let ids = ids.collect::<Vec<_>>();
+            self.folder_row(ui, &key, &name, indent, open, &note, &ids);
             if open {
                 self.tree_folder(ui, source, &path, depth + 1, &addons);
             }
         }
     }
 
+    /// A folder that can be dragged with the addons `ids` in it.
+    #[allow(clippy::too_many_arguments)]
     fn folder_row(
         &mut self,
         ui: &mut Ui,
         key: &str,
         name: &str,
-        depth: usize,
+        indent: f32,
         open: bool,
-        addons: &[DiscoveredAddon],
+        note: &str,
+        ids: &[String],
     ) {
         let (row, response) = kit::row(ui, 37.0, Sense::click_and_drag());
         kit::row_background(ui, row, false, false, response.hovered());
-        let indent = INDENT * (depth + 1) as f32;
         folder_glyphs(ui, row, 14.0 + indent, 34.0 + indent, open);
         let font = if open { Font::Semi } else { Font::Medium };
         let label = Rect::from_min_max(
@@ -431,7 +469,7 @@ impl App {
         kit::text(
             ui,
             kit::inset_right(row, 18.0, 154.0, 37.0),
-            &kit::count(addons.len(), "addon"),
+            note,
             Font::Regular.id(11.0),
             muted,
             Align::Max,
@@ -439,13 +477,15 @@ impl App {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, name)
         });
-        let ids = addons.iter().map(|addon| addon.id.clone());
-        let ids = ids.collect::<Vec<_>>();
-        drag_row(ui, &response, name, DraggedAddons(ids.clone()));
+        if !ids.is_empty() {
+            drag_row(ui, &response, name, DraggedAddons(ids.to_vec()));
+        }
         if response.clicked() {
             toggle(&mut self.addons.open_sources, key);
         }
-        response.context_menu(|ui| self.add_menu(ui, &ids));
+        if !ids.is_empty() {
+            response.context_menu(|ui| self.add_menu(ui, ids));
+        }
     }
 
     /// Lists the groups that lack some of `addons`.
@@ -466,15 +506,16 @@ impl App {
         });
     }
 
-    fn tree_addon(&mut self, ui: &mut Ui, addon: &DiscoveredAddon, depth: usize) {
+    fn tree_addon(&mut self, ui: &mut Ui, addon: &Entry, depth: usize) {
         let indent = INDENT * depth as f32;
         let (row, response) = kit::row(ui, 37.0, Sense::click_and_drag());
         if ui.is_rect_visible(row) {
             let selected = self.addons.selected.as_ref() == Some(&addon.id);
             kit::row_background(ui, row, selected, false, response.hovered());
-            let (status, color) = self.addon_status(addon);
+            let (status, color) = self.entry_status(addon);
+            let text = self.entry_color(addon);
             let dot = if color == kit::colors().muted {
-                kit::colors().text
+                text
             } else {
                 color
             };
@@ -490,9 +531,9 @@ impl App {
                     pos2(row.left() + 74.0 + indent, row.top()),
                     pos2(row.right() - 260.0, row.bottom()),
                 ),
-                addon_name(addon),
+                &addon.name,
                 Font::Medium.id(12.0),
-                kit::colors().text,
+                text,
                 Align::Min,
             );
             let version = self
@@ -508,36 +549,64 @@ impl App {
                 kit::colors().muted,
                 Align::Max,
             );
-            kit::pill(ui, kit::inset_right(row, 18.0, 66.0, 19.0), status, color);
+            kit::pill(ui, kit::inset_right(row, 14.0, 76.0, 19.0), status, color);
         }
         self.addon_interaction(ui, addon, response);
     }
 
     /// Selection, dragging and the context menu, shared by tree and list.
-    fn addon_interaction(&mut self, ui: &Ui, addon: &DiscoveredAddon, response: egui::Response) {
+    fn addon_interaction(&mut self, ui: &Ui, addon: &Entry, response: egui::Response) {
         if self.addons.reveal && self.addons.selected.as_ref() == Some(&addon.id) {
             response.scroll_to_me(Some(Align::Center));
             self.addons.reveal = false;
         }
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, addon_name(addon))
-        });
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &addon.name));
         let ids = std::slice::from_ref(&addon.id);
-        drag_row(
-            ui,
-            &response,
-            addon_name(addon),
-            DraggedAddons(ids.to_vec()),
-        );
+        // A DLC that is not installed would only stop the game from starting.
+        let usable = !self.is_missing(&addon.id);
+        if usable {
+            drag_row(ui, &response, &addon.name, DraggedAddons(ids.to_vec()));
+        }
         if response.clicked() || response.secondary_clicked() {
             self.addons.selected = Some(addon.id.clone());
         }
+        if !usable && addon.path.is_none() {
+            response.on_hover_text("Install this DLC in Steam to use it");
+            return;
+        }
         response.context_menu(|ui| {
-            self.add_menu(ui, ids);
-            if ui.button("Open folder").clicked() {
-                self.open_path(Path::new(&addon.path));
+            if usable {
+                self.add_menu(ui, ids);
+            }
+            if let Some(path) = &addon.path
+                && ui.button("Open folder").clicked()
+            {
+                self.open_path(Path::new(path));
             }
         });
+    }
+
+    fn entry_status(&self, entry: &Entry) -> (&'static str, egui::Color32) {
+        if let Some(addon) = self.addon(&entry.id) {
+            return self.addon_status(addon);
+        }
+        let (muted, accent) = (kit::colors().muted, kit::colors().accent);
+        match self.dlc(&entry.id).map(|dlc| dlc.status) {
+            Some(DlcStatus::Installed) => ("Installed", muted),
+            Some(DlcStatus::Disabled) => ("Off in Steam", muted),
+            Some(DlcStatus::FilesOnly) => ("Files only", accent),
+            Some(DlcStatus::Incomplete) => ("Incomplete", accent),
+            Some(DlcStatus::Unavailable) | None => ("Not installed", muted),
+        }
+    }
+
+    fn entry_color(&self, entry: &Entry) -> egui::Color32 {
+        if self.is_missing(&entry.id) {
+            kit::colors().muted
+        } else {
+            kit::colors().text
+        }
     }
 
     fn flat_list(&mut self, ui: &mut Ui, area: Rect) {
@@ -555,7 +624,7 @@ impl App {
                 rect(source, row.top(), 110.0, row.height()),
                 rect(row.right() - 272.0, row.top(), 80.0, row.height()),
                 rect(row.right() - 184.0, row.top(), 78.0, row.height()),
-                rect(row.right() - 88.0, row.top(), 70.0, row.height()),
+                rect(row.right() - 92.0, row.top(), 76.0, row.height()),
             )
         };
         let (name, source, version, size, status) = columns(header);
@@ -588,9 +657,15 @@ impl App {
                 }
             }
         }
-        let mut addons = self.catalog.clone();
+        let dlcs = self.dlc.dlcs.iter().map(Entry::from);
+        let mut addons = self
+            .catalog
+            .iter()
+            .map(Entry::from)
+            .chain(dlcs)
+            .collect::<Vec<_>>();
         match self.addons.sort {
-            Sort::Name => addons.sort_by_cached_key(|addon| addon_name(addon).to_lowercase()),
+            Sort::Name => addons.sort_by_cached_key(|addon| addon.name.to_lowercase()),
             Sort::Source => addons.sort_by_cached_key(|addon| self.source_name(&addon.source_id)),
             Sort::Size => {
                 addons.sort_by_key(|addon| self.measures.get(&addon.id).map_or(0, |item| item.size))
@@ -607,9 +682,10 @@ impl App {
                     let selected = self.addons.selected.as_ref() == Some(&addon.id);
                     kit::row_background(ui, row, selected, false, response.hovered());
                     let (name, source, version, size, status) = columns(row);
-                    let (label, color) = self.addon_status(addon);
+                    let (label, color) = self.entry_status(addon);
+                    let text = self.entry_color(addon);
                     let dot = if color == kit::colors().muted {
-                        kit::colors().text
+                        text
                     } else {
                         color
                     };
@@ -617,9 +693,9 @@ impl App {
                     kit::text(
                         ui,
                         Rect::from_min_max(pos2(name.left() + 14.0, name.top()), name.max),
-                        addon_name(addon),
+                        &addon.name,
                         Font::Medium.id(12.0),
-                        kit::colors().text,
+                        text,
                         Align::Min,
                     );
                     kit::text(
@@ -652,91 +728,6 @@ impl App {
                     kit::pill(ui, status, label, color);
                 }
                 self.addon_interaction(ui, addon, response);
-            }
-        });
-    }
-
-    fn dlc_list(&mut self, ui: &mut Ui, area: Rect) {
-        let columns = |row: Rect| {
-            (
-                rect(
-                    row.left() + 44.0,
-                    row.top(),
-                    row.width() - 350.0,
-                    row.height(),
-                ),
-                rect(row.right() - 302.0, row.top(), 100.0, row.height()),
-                rect(row.right() - 192.0, row.top(), 80.0, row.height()),
-                rect(row.right() - 98.0, row.top(), 82.0, row.height()),
-            )
-        };
-        let header = rect(area.left(), area.top(), area.width(), 30.0);
-        let (name, kind, size, status) = columns(header);
-        kit::column(ui, name, "DLC NAME", Align::Min);
-        kit::column(ui, kind, "TYPE", Align::Min);
-        kit::column(ui, size, "SIZE", Align::Max);
-        kit::column(ui, status, "STATUS", Align::Max);
-        let list = Rect::from_min_max(pos2(area.left(), area.top() + 30.0), area.max);
-        kit::scroll(ui, list, "dlc-list", |ui| {
-            for dlc in self.dlc.dlcs.clone() {
-                let id = format!("dlc:{}", dlc.handle);
-                let on = self.modline.contains(&id);
-                let installed = matches!(dlc.status, DlcStatus::Installed);
-                let (row, _) = kit::row(ui, 44.0, Sense::hover());
-                kit::row_background(ui, row, on, on, false);
-                let (name, kind, size, status) = columns(row);
-                if kit::checkbox(
-                    ui,
-                    kit::inset(row, 16.0, 14.0, 14.0),
-                    &id,
-                    &dlc.name,
-                    on,
-                    installed || on,
-                ) {
-                    let mut selection = self.selection.clone();
-                    selection.set_dlc(&self.groups, &id, !on);
-                    self.save_selection(selection);
-                }
-                kit::text(
-                    ui,
-                    name,
-                    &dlc.name,
-                    if on { Font::Semi } else { Font::Medium }.id(12.5),
-                    if on {
-                        kit::colors().text
-                    } else {
-                        kit::colors().secondary
-                    },
-                    Align::Min,
-                );
-                kit::text(
-                    ui,
-                    kind,
-                    if dlc.creator_dlc {
-                        "Creator DLC"
-                    } else {
-                        "Official DLC"
-                    },
-                    Font::Regular.id(11.0),
-                    kit::colors().muted,
-                    Align::Min,
-                );
-                kit::text(
-                    ui,
-                    size,
-                    &self.size_label(&id),
-                    Font::Mono.id(11.0),
-                    kit::colors().secondary,
-                    Align::Max,
-                );
-                let (label, color) = match dlc.status {
-                    DlcStatus::Installed => ("Installed", kit::colors().muted),
-                    DlcStatus::Disabled => ("Off in Steam", kit::colors().muted),
-                    DlcStatus::FilesOnly => ("Files only", kit::colors().accent),
-                    DlcStatus::Incomplete => ("Incomplete", kit::colors().accent),
-                    DlcStatus::Unavailable => ("Not installed", kit::colors().muted),
-                };
-                kit::pill(ui, status, label, color);
             }
         });
     }
@@ -1037,6 +1028,9 @@ impl App {
     }
 
     pub(super) fn source_name(&self, id: &str) -> String {
+        if id == DLC_FOLDER {
+            return "DLC".into();
+        }
         self.sources
             .iter()
             .find(|source| source.id == id)
@@ -1047,6 +1041,9 @@ impl App {
 
 /// Extra space on the left for every folder an addon is in.
 const INDENT: f32 = 18.0;
+
+/// Key of the DLC folder among the sources.
+pub(super) const DLC_FOLDER: &str = "dlc";
 
 fn folder_key(source: &str, path: &str) -> String {
     format!("{source}|{path}")
