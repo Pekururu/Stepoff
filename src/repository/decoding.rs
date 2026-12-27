@@ -96,9 +96,37 @@ pub(super) fn decode_manifest(bytes: &[u8]) -> Result<SyncManifest, RepositoryEr
             unhashed_files: 0,
         },
         entries: Vec::new(),
+        kept_folders: None,
     };
     walk_directory(&root, Path::new(""), true, None, &mut manifest)?;
     Ok(manifest)
+}
+
+/// The folders whose extra files an admin excluded from deletion, lowercase and
+/// with forward slashes.
+pub(super) fn decode_kept_folders(bytes: &[u8]) -> Result<Vec<String>, RepositoryError> {
+    let root = decode_root(bytes, MAX_AUTOCONFIG_SIZE)?;
+    let unsupported = || RepositoryError::Unsupported("unexpected server info".into());
+    let failed = |error: jaded::ConversionError| RepositoryError::Serialization(error.to_string());
+    let set = root
+        .get_field("hiddenFolderPaths")
+        .and_then(Value::object_data)
+        .filter(|set| set.class_name() == "java.util.HashSet")
+        .ok_or_else(unsupported)?;
+    let mut content = set.get_annotation(0).ok_or_else(unsupported)?;
+    let _capacity = content.read_i32().map_err(failed)?;
+    let _load_factor = content.read_i32().map_err(failed)?;
+    let size = content.read_i32().map_err(failed)?;
+    if !(0..=100_000).contains(&size) {
+        return Err(unsupported());
+    }
+    (0..size)
+        .map(|_| {
+            let path = content.read_object().map_err(failed)?;
+            let path = path.string().ok_or_else(unsupported)?;
+            Ok(path.replace('\\', "/").to_lowercase())
+        })
+        .collect()
 }
 
 #[derive(Clone)]

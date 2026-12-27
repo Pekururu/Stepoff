@@ -243,6 +243,7 @@ where
     }
     Ok(SyncResult {
         installed_files: entries.len(),
+        deleted_files: 0,
         downloaded_bytes: transfer_bytes - reused_bytes,
         destination: destination.to_string_lossy().into_owned(),
     })

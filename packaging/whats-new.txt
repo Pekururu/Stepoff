@@ -1,3 +1,2 @@
-Clear reason when Windows blocks a download: See which file or folder it is and what you can do.
-Read-only mod files no longer stop an update: They used to fail with "Access is denied".
-You can delete your last addon group: Right-click it and choose Delete.
+Updates delete files your unit removed: No more cleaning up leftover files after a download.
+Protected folders keep your own files: Your unit's admin chooses which folders those are.
