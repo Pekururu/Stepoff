@@ -1,5 +1,4 @@
-//! Drives the real app headlessly against throwaway settings in Armasync's
-//! format.
+//! Drives the real app headlessly against throwaway settings.
 
 mod common;
 
@@ -37,10 +36,10 @@ fn game_server() -> u16 {
 }
 
 #[test]
-fn imports_armasync_settings_and_edits_them() {
+fn loads_settings_and_edits_them() {
     let temp = tempfile::tempdir().unwrap();
     let config = common::isolate(temp.path());
-    let old = config.join("armasync-egui");
+    let old = config.join("stepoff");
     let mods = temp.path().join("LT_Mods");
     fs::create_dir_all(&old).unwrap();
     let ids = [
@@ -261,10 +260,4 @@ fn imports_armasync_settings_and_edits_them() {
     click(&mut harness, "Remove");
     assert_eq!(saved_profiles().profiles.len(), 1);
     click(&mut harness, "Close");
-
-    // The import copied; Armasync's own files are untouched.
-    assert_eq!(
-        fs::read_to_string(old.join("launch-selection.toml")).unwrap(),
-        "activeAddonGroupId = \"g1\"\n"
-    );
 }

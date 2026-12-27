@@ -168,13 +168,13 @@ impl App {
             pos2(body.right(), details.top() - 16.0),
         );
         self.server_table(ui, pane, selected.as_ref().map(|server| server.id.as_str()));
-        kit::fill(ui, details, kit::SURFACE);
+        kit::fill(ui, details, kit::colors().surface);
         let left = details.left() + 20.0;
         kit::icon(
             ui,
             rect(left, details.top() + 15.0, 16.0, 16.0),
             "server",
-            kit::ACCENT,
+            kit::colors().accent,
         );
         let title = selected.as_ref().map_or_else(
             || "NO SERVER SELECTED".to_owned(),
@@ -216,7 +216,7 @@ impl App {
             line,
             &status,
             Font::Medium.id(12.0),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         kit::text(
@@ -227,7 +227,7 @@ impl App {
                 kit::count(self.modline.len(), "addon")
             ),
             Font::Regular.id(12.0),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Min,
         );
         if kit::button("Copy Address")
@@ -254,7 +254,7 @@ impl App {
     }
 
     fn server_table(&mut self, ui: &mut Ui, pane: Rect, selected: Option<&str>) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         let header = rect(pane.left(), pane.top(), pane.width(), 38.0);
         // The name column takes the extra width of larger windows.
         let columns = |row: Rect| {
@@ -309,7 +309,7 @@ impl App {
                     name,
                     &server.name,
                     if active { Font::Semi } else { Font::Medium }.id(13.0),
-                    kit::TEXT,
+                    kit::colors().text,
                     Align::Min,
                 );
                 kit::text(
@@ -317,7 +317,7 @@ impl App {
                     address,
                     &server.address,
                     Font::Mono.id(11.5),
-                    kit::SECONDARY,
+                    kit::colors().secondary,
                     Align::Min,
                 );
                 kit::text(
@@ -325,29 +325,34 @@ impl App {
                     port,
                     &server.port.to_string(),
                     Font::Mono.id(11.5),
-                    kit::MUTED,
+                    kit::colors().muted,
                     Align::Min,
                 );
                 let (delay, count, color) = match self.online.statuses.get(&key(&server)) {
                     Some(Some(Ok(status))) => (
                         format!("{} ms", status.ping),
                         format!("{}/{}", status.players, status.max_players),
-                        kit::TEXT,
+                        kit::colors().text,
                     ),
-                    Some(Some(Err(error))) => (error.clone(), "—".into(), kit::MUTED),
-                    _ => ("…".into(), "…".into(), kit::MUTED),
+                    Some(Some(Err(error))) => (error.clone(), "—".into(), kit::colors().muted),
+                    _ => ("…".into(), "…".into(), kit::colors().muted),
                 };
                 for (place, value) in [(ping, &delay), (players, &count)] {
                     kit::text(ui, place, value, Font::Medium.id(11.5), color, Align::Min);
                 }
                 if server.password.is_some() {
-                    kit::icon(ui, kit::inset(access, 0.0, 14.0, 14.0), "lock", kit::MUTED);
+                    kit::icon(
+                        ui,
+                        kit::inset(access, 0.0, 14.0, 14.0),
+                        "lock",
+                        kit::colors().muted,
+                    );
                     kit::text(
                         ui,
                         kit::inset(access, 20.0, 60.0, 66.0),
                         "Pass",
                         Font::Regular.id(11.0),
-                        kit::MUTED,
+                        kit::colors().muted,
                         Align::Min,
                     );
                 } else {
@@ -356,7 +361,7 @@ impl App {
                         access,
                         "Open",
                         Font::Regular.id(11.0),
-                        kit::MUTED,
+                        kit::colors().muted,
                         Align::Min,
                     );
                 }

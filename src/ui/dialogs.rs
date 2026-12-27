@@ -6,7 +6,9 @@ use eframe::egui::{self, Align, Context, Key, Modifiers, Rect, Sense, Ui, pos2, 
 
 use super::{
     App, FolderTarget, Screen, addon_name,
+    import::Import,
     kit::{self, Font, rect},
+    look::LookForm,
     new_id,
     presets::Missing,
     profiles::ProfileForm,
@@ -29,6 +31,8 @@ pub(super) enum Dialog {
     Leftovers(String),
     Confirm(Confirm),
     News,
+    Import(Import),
+    Look(LookForm),
 }
 
 #[derive(Default)]
@@ -132,6 +136,8 @@ impl App {
                 Dialog::Leftovers(id) => self.leftovers_dialog(ctx, id),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
                 Dialog::News => self.news_dialog(ctx),
+                Dialog::Import(import) => self.import_dialog(ctx, import),
+                Dialog::Look(form) => self.look_dialog(ctx, form),
             };
             // An action inside the dialog may have opened the next one.
             if self.dialog.is_none() {
@@ -352,7 +358,7 @@ impl App {
                 rect(area.left() + 24.0, y - 12.0, area.width() - 48.0, 18.0),
                 "Copies a modset into its own addon group, replacing that group's addons.",
                 Font::Regular.id(11.5),
-                kit::MUTED,
+                kit::colors().muted,
                 Align::Min,
             );
             let list = Rect::from_min_max(
@@ -382,7 +388,7 @@ impl App {
                             row.shrink2(vec2(24.0, 0.0)),
                             note,
                             Font::Regular.id(11.0),
-                            kit::MUTED,
+                            kit::colors().muted,
                             Align::Max,
                         );
                     }
@@ -396,7 +402,7 @@ impl App {
                             ),
                             &modset.name,
                             Font::Medium.id(12.5),
-                            kit::TEXT,
+                            kit::colors().text,
                             Align::Min,
                         );
                         kit::text(
@@ -404,7 +410,7 @@ impl App {
                             kit::inset_right(row, 140.0, 90.0, 44.0),
                             &kit::count(modset.addons.len(), "addon"),
                             Font::Regular.id(11.0),
-                            kit::MUTED,
+                            kit::colors().muted,
                             Align::Max,
                         );
                         if kit::button("Apply")
@@ -500,7 +506,7 @@ impl App {
                 ui,
                 rect(area.left() + 24.0, y - 4.0, area.width() - 48.0, 48.0),
                 &body,
-                kit::SECONDARY,
+                kit::colors().secondary,
             );
             answer = buttons(ui, area, accept, true, None);
         });
@@ -617,7 +623,7 @@ impl App {
                 ui,
                 rect(area.left() + 20.0, area.top() + 20.0, 16.0, 16.0),
                 "search",
-                kit::ACCENT,
+                kit::colors().accent,
             );
             let response = ui.put(
                 rect(area.left() + 48.0, area.top() + 18.0, 480.0, 20.0),
@@ -625,7 +631,7 @@ impl App {
                     .frame(false)
                     .margin(egui::Vec2::ZERO)
                     .font(Font::Regular.id(13.5))
-                    .text_color(kit::TEXT)
+                    .text_color(kit::colors().text)
                     .hint_text("Search screens, addons, groups, or servers..."),
             );
             response.request_focus();
@@ -675,7 +681,11 @@ impl App {
                         ui,
                         kit::inset(row, 14.0, 16.0, 16.0),
                         icon,
-                        if active { kit::ACCENT } else { kit::SECONDARY },
+                        if active {
+                            kit::colors().accent
+                        } else {
+                            kit::colors().secondary
+                        },
                     );
                     let width = row.width() - 90.0;
                     kit::text(
@@ -683,7 +693,7 @@ impl App {
                         rect(row.left() + 42.0, row.top() + 7.0, width, 18.0),
                         label,
                         Font::Semi.id(13.0),
-                        kit::TEXT,
+                        kit::colors().text,
                         Align::Min,
                     );
                     kit::text(
@@ -691,7 +701,7 @@ impl App {
                         rect(row.left() + 42.0, row.top() + 26.0, width, 15.0),
                         description,
                         Font::Regular.id(11.0),
-                        kit::MUTED,
+                        kit::colors().muted,
                         Align::Min,
                     );
                     if response.clicked() || (active && enter) {
@@ -704,7 +714,7 @@ impl App {
                 rect(area.left() + 20.0, area.bottom() - 46.0, 460.0, 46.0),
                 "Click to jump  ·  ↑↓ Navigate  ·  Enter Open",
                 Font::Regular.id(10.5),
-                kit::MUTED,
+                kit::colors().muted,
                 Align::Min,
             );
             if kit::button("Close")
@@ -782,9 +792,13 @@ impl App {
                 );
                 kit::scroll(ui, message, "launch-error", |ui| {
                     ui.add(
-                        egui::Label::new(egui::RichText::new(error).size(12.0).color(kit::DANGER))
-                            .wrap()
-                            .selectable(true),
+                        egui::Label::new(
+                            egui::RichText::new(error)
+                                .size(12.0)
+                                .color(kit::colors().danger),
+                        )
+                        .wrap()
+                        .selectable(true),
                     );
                 });
             } else {
@@ -806,15 +820,24 @@ impl App {
                         kit::row_background(ui, row, true, true, false);
                     }
                     if done {
-                        kit::icon(ui, kit::inset(row, 12.0, 14.0, 14.0), "check", kit::TEXT);
+                        kit::icon(
+                            ui,
+                            kit::inset(row, 12.0, 14.0, 14.0),
+                            "check",
+                            kit::colors().text,
+                        );
                     } else {
-                        let color = if now { kit::ACCENT } else { kit::BORDER };
+                        let color = if now {
+                            kit::colors().accent
+                        } else {
+                            kit::colors().border
+                        };
                         kit::dot(ui, pos2(row.left() + 19.0, row.center().y), 8.0, color);
                     }
                     let (font, color) = match (now, done) {
-                        (true, _) => (Font::Semi, kit::TEXT),
-                        (_, true) => (Font::Medium, kit::TEXT),
-                        _ => (Font::Medium, kit::MUTED),
+                        (true, _) => (Font::Semi, kit::colors().text),
+                        (_, true) => (Font::Medium, kit::colors().text),
+                        _ => (Font::Medium, kit::colors().muted),
                     };
                     kit::text(
                         ui,
@@ -829,7 +852,7 @@ impl App {
                         kit::inset_right(row, 12.0, 150.0, 40.0),
                         detail,
                         Font::Mono.id(11.0),
-                        kit::SECONDARY,
+                        kit::colors().secondary,
                         Align::Max,
                     );
                 }
@@ -882,7 +905,7 @@ fn missing_dialog(ctx: &Context, missing: Missing) -> Option<Dialog> {
                 "{} also uses these. Download them, then import the preset again.",
                 missing.group
             ),
-            kit::MUTED,
+            kit::colors().muted,
         );
         let list = Rect::from_min_max(
             pos2(area.left(), y + 26.0),
@@ -899,7 +922,7 @@ fn missing_dialog(ctx: &Context, missing: Missing) -> Option<Dialog> {
                     ),
                     name,
                     Font::Medium.id(12.5),
-                    kit::TEXT,
+                    kit::colors().text,
                     Align::Min,
                 );
                 let place = kit::inset_right(row, 24.0, 116.0, 28.0);
@@ -920,7 +943,7 @@ fn missing_dialog(ctx: &Context, missing: Missing) -> Option<Dialog> {
                             place,
                             "Local mod",
                             Font::Regular.id(11.0),
-                            kit::MUTED,
+                            kit::colors().muted,
                             Align::Max,
                         );
                     }
@@ -948,7 +971,7 @@ pub(super) fn title_row(ui: &Ui, area: Rect, title: &str) -> f32 {
         ),
         title,
         Font::Bold.id(16.0),
-        kit::TEXT,
+        kit::colors().text,
         Align::Min,
     );
     area.top() + 56.0
@@ -970,7 +993,7 @@ pub(super) fn field(
         rect(left, *y, width, 18.0),
         label,
         Font::Medium.id(11.5),
-        kit::SECONDARY,
+        kit::colors().secondary,
         Align::Min,
     );
     let response = kit::input(
@@ -1000,7 +1023,7 @@ pub(super) fn buttons(
             message,
             error,
             Font::Regular.id(11.5),
-            kit::DANGER,
+            kit::colors().danger,
             Align::Min,
         );
         ui.interact(message, ui.id().with("form-error"), Sense::hover())

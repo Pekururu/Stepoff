@@ -75,13 +75,17 @@ pub(super) fn find_extra_files(
     let folders = manifest
         .entries
         .iter()
-        .map(|entry| entry.addon_name.as_str())
-        .filter(|name| addons.iter().any(|addon| addon.eq_ignore_ascii_case(name)))
+        .filter(|entry| {
+            addons
+                .iter()
+                .any(|addon| addon.eq_ignore_ascii_case(&entry.addon_name))
+        })
+        .map(ManifestEntry::local_root)
         .collect::<std::collections::BTreeSet<_>>();
     folders
         .into_iter()
-        .flat_map(|name| {
-            walkdir::WalkDir::new(destination.join(name))
+        .flat_map(|folder| {
+            walkdir::WalkDir::new(destination.join(folder))
                 .follow_root_links(false)
                 .sort_by_file_name()
         })

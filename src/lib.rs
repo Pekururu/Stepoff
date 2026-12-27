@@ -1,4 +1,5 @@
 pub mod addon_groups;
+pub mod arma3sync;
 mod check_cache;
 #[cfg(target_os = "linux")]
 pub mod diagnostics;
@@ -7,6 +8,7 @@ pub mod game_launch;
 pub mod launch_selection;
 pub mod launcher_options;
 pub mod launcher_profiles;
+pub mod look;
 pub mod model;
 pub mod persistence;
 pub mod preset;

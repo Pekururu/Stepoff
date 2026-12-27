@@ -1,9 +1,11 @@
 mod addons;
 mod dialogs;
+mod import;
 mod kit;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod linux;
+mod look;
 mod online;
 mod options;
 mod presets;
@@ -30,6 +32,7 @@ use crate::{
     launch_selection::{self, LaunchSelection},
     launcher_options::{self, SavedServer},
     launcher_profiles::{self, LauncherProfiles},
+    look::Look,
     model::{LaunchAddonInput, LaunchAddonKind, LauncherEnvironment, LauncherOptionsView},
     server_query::ServerStatus,
     sources::{self, AddonSource, DiscoveredAddon},
@@ -112,12 +115,15 @@ struct Scan {
     sources: Vec<AddonSource>,
     dlc: DlcDetection,
     blocker: Option<String>,
+    /// Where Arma 3 is, also when something else keeps it from starting.
+    game: Option<String>,
 }
 
 enum FolderTarget {
     Game,
     Source,
     Repository,
+    Arma3Sync,
 }
 
 enum Event {
@@ -176,6 +182,8 @@ pub struct App {
     scanning: bool,
     measuring: bool,
     blocker: Option<String>,
+    /// Where Arma 3 is, also when something else keeps it from starting.
+    game: Option<String>,
     catalog: Vec<DiscoveredAddon>,
     by_id: HashMap<String, usize>,
     sources: Vec<AddonSource>,
@@ -196,21 +204,21 @@ pub struct App {
     painted: Instant,
     /// First start, and its explanation was not skipped.
     welcome: bool,
+    has_arma3sync: bool,
+    look: Look,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
         kit::install(ctx);
         let mut errors = Vec::new();
-        let imported = crate::persistence::import_armasync().unwrap_or_else(|error| {
-            errors.push(error);
-            None
-        });
         let groups = load(addon_groups::list(), &mut errors);
         let selection = load(launch_selection::load(), &mut errors);
         let profiles = load(launcher_profiles::load(), &mut errors);
         let settings = load(launcher_options::load(), &mut errors);
         let saved_repositories = load(crate::repository_store::list(), &mut errors);
+        let look = load(crate::look::load(), &mut errors);
+        kit::apply(ctx, &look.colors());
         let (sender, receiver) = mpsc::channel();
         let config_error = (!errors.is_empty()).then(|| errors.join(" · "));
         let check_on_start = settings.check_repositories_on_start;
@@ -244,6 +252,7 @@ impl App {
             scanning: false,
             measuring: false,
             blocker: None,
+            game: None,
             catalog: Vec::new(),
             by_id: HashMap::new(),
             sources: Vec::new(),
@@ -266,6 +275,8 @@ impl App {
             #[cfg(windows)]
             painted: Instant::now(),
             welcome: false,
+            has_arma3sync: false,
+            look,
             config_error,
         };
         for group in &app.groups {
@@ -275,11 +286,12 @@ impl App {
         }
         if let Some(error) = app.config_error.clone() {
             app.report(Err(format!("Settings not loaded, saving is off: {error}")));
-        } else if imported.is_some() {
-            app.report(Ok("Armasync settings imported".into()));
         }
         match welcome::start() {
-            welcome::Start::First => app.welcome = true,
+            welcome::Start::First => {
+                app.welcome = true;
+                app.has_arma3sync = crate::arma3sync::find().is_some();
+            }
             welcome::Start::Updated => app.dialog = Some(dialogs::Dialog::News),
             welcome::Start::Usual => {}
         }
@@ -372,6 +384,10 @@ impl App {
                     sources: sources::list()?,
                     dlc: dlc::detect(),
                     blocker: game_launch::ready().err(),
+                    game: crate::steam::discover_arma()
+                        .map(|arma| arma.game_directory)
+                        .filter(|folder| folder.join(game_launch::GAME).is_file())
+                        .map(|folder| folder.to_string_lossy().into_owned()),
                 })
             })();
             let folders = result
@@ -421,6 +437,7 @@ impl App {
                             self.sources = scan.sources;
                             self.dlc = scan.dlc;
                             self.blocker = scan.blocker;
+                            self.game = scan.game;
                         }
                         Err(error) => self.report(Err(error)),
                     }
@@ -458,6 +475,7 @@ impl App {
                     let path = path.to_string_lossy().into_owned();
                     match target {
                         FolderTarget::Game => self.set_game_folder(Some(path)),
+                        FolderTarget::Arma3Sync => self.open_import(Some(Path::new(&path))),
                         FolderTarget::Source => self.change_sources(sources::add(&path)),
                         FolderTarget::Repository => {
                             if let Some(dialogs::Dialog::Repository(form)) = &mut self.dialog {
@@ -631,7 +649,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
         let bar = rect(0.0, 0.0, full.width(), 56.0);
-        ui.painter().rect_filled(bar, 0.0, kit::SURFACE);
+        ui.painter().rect_filled(bar, 0.0, kit::colors().surface);
         let drag = ui.interact(bar, ui.id().with("titlebar"), Sense::click_and_drag());
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
         if drag.double_clicked() {
@@ -640,7 +658,12 @@ impl App {
         } else if drag.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        kit::icon(ui, rect(18.0, 12.0, 32.0, 32.0), "stepoff", kit::TEXT);
+        kit::icon(
+            ui,
+            rect(18.0, 12.0, 32.0, 32.0),
+            "stepoff",
+            kit::colors().text,
+        );
         let updates = self.repositories.update_count();
         let mut x = 68.0;
         for &(screen, label, width, ..) in Screen::ALL {
@@ -655,13 +678,13 @@ impl App {
             }
             if screen == Screen::Repositories && updates > 0 {
                 let at = pos2(x + width - 7.0, 19.0);
-                kit::dot(ui, at, 15.0, kit::ACCENT);
+                kit::dot(ui, at, 15.0, kit::colors().accent);
                 kit::text(
                     ui,
                     Rect::from_center_size(at, egui::vec2(15.0, 15.0)),
                     &updates.min(9).to_string(),
                     Font::Bold.id(10.0),
-                    kit::CANVAS,
+                    kit::colors().on_accent,
                     Align::Center,
                 );
             }
@@ -670,7 +693,7 @@ impl App {
 
         let right = full.width() - 1280.0;
         let search = Rect::from_min_max(pos2(x + 16.0, 10.0), pos2(914.0 + right, 46.0));
-        kit::fill(ui, search, kit::INPUT);
+        kit::fill(ui, search, kit::colors().input);
         let response = ui
             .interact(search, ui.id().with("search"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::Text);
@@ -681,7 +704,7 @@ impl App {
             ui,
             kit::inset(search, 10.0, 14.0, 14.0),
             "search",
-            kit::MUTED,
+            kit::colors().muted,
         );
         kit::text(
             ui,
@@ -691,7 +714,7 @@ impl App {
             ),
             "Search addons, groups, servers...",
             Font::Regular.id(11.5),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
         kit::text(
@@ -699,7 +722,7 @@ impl App {
             kit::inset_right(search, 10.0, 38.0, 36.0),
             "Ctrl+K",
             Font::Medium.id(10.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Max,
         );
         if response.clicked() {
@@ -716,6 +739,9 @@ impl App {
             ui.label(format!("Stepoff {}", env!("CARGO_PKG_VERSION")));
             if ui.button("What's new").clicked() {
                 self.dialog = Some(dialogs::Dialog::News);
+            }
+            if ui.button("Import from Arma3Sync").clicked() {
+                self.open_import(None);
             }
             ui.separator();
             for (keys, action) in [
@@ -748,13 +774,13 @@ impl App {
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
             if response.hovered() {
                 let color = if label == "Close window" {
-                    kit::DANGER
+                    kit::colors().danger
                 } else {
-                    kit::INPUT
+                    kit::colors().input
                 };
                 kit::fill(ui, area, color);
             }
-            kit::icon(ui, area.shrink(8.0), name, kit::SECONDARY);
+            kit::icon(ui, area.shrink(8.0), name, kit::colors().secondary);
             if response.clicked() {
                 ui.ctx().send_viewport_cmd(command);
             }
@@ -770,26 +796,26 @@ impl App {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Player profile")
         });
-        kit::fill(ui, area, kit::INPUT);
+        kit::fill(ui, area, kit::colors().input);
         kit::icon(
             ui,
             kit::inset(area, 10.0, 14.0, 14.0),
             "user-profile",
-            kit::SECONDARY,
+            kit::colors().secondary,
         );
         kit::text(
             ui,
             kit::inset(area, 29.0, 96.0, 36.0),
             &format!("Player: {}", current.as_deref().unwrap_or("Default")),
             Font::Medium.id(11.5),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         kit::icon(
             ui,
             kit::inset(area, 128.0, 12.0, 12.0),
             "chevron-down",
-            kit::SECONDARY,
+            kit::colors().secondary,
         );
         let mut picked = None;
         egui::Popup::menu(&response).show(|ui| {
@@ -869,20 +895,26 @@ impl App {
         if ui.button("Rescan addons").clicked() {
             self.scan();
         }
+        if ui.button("Look and Feel").clicked() {
+            self.open_look();
+        }
     }
 
     fn launch_bar(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
         let (top, right) = (full.bottom() - 88.0, full.width() - 1280.0);
-        ui.painter()
-            .rect_filled(rect(0.0, top, full.width(), 56.0), 0.0, kit::SURFACE);
+        ui.painter().rect_filled(
+            rect(0.0, top, full.width(), 56.0),
+            0.0,
+            kit::colors().surface,
+        );
         let label = |ui: &Ui, x: f32, value: &str| {
             kit::text(
                 ui,
                 rect(x, top, 100.0, 56.0),
                 value,
                 Font::Medium.id(12.0),
-                kit::SECONDARY,
+                kit::colors().secondary,
                 Align::Min,
             );
         };
@@ -916,9 +948,9 @@ impl App {
         names.extend(servers.iter().map(server_label));
         let current = self.server().map_or_else(|| names[0].clone(), server_label);
         let status = if self.server().is_some() {
-            kit::TEXT
+            kit::colors().text
         } else {
-            kit::MUTED
+            kit::colors().muted
         };
         if let Some(index) = kit::select(
             ui,
@@ -982,9 +1014,9 @@ impl App {
         }
         if let Some(notice) = &self.notice {
             let color = if notice.error {
-                kit::DANGER
+                kit::colors().danger
             } else {
-                kit::ACCENT
+                kit::colors().accent
             };
             kit::text(
                 ui,
@@ -1007,13 +1039,13 @@ impl App {
             kit::caption(ui, left, &self.summary(), Align::Min);
         }
         let (state, color) = if self.scanning {
-            ("Scanning".to_owned(), kit::ACCENT)
+            ("Scanning".to_owned(), kit::colors().accent)
         } else if self.repositories.busy() {
-            (self.repositories.activity(), kit::ACCENT)
+            (self.repositories.activity(), kit::colors().accent)
         } else if self.blocker.is_some() {
-            ("Arma 3 not ready".to_owned(), kit::DANGER)
+            ("Arma 3 not ready".to_owned(), kit::colors().danger)
         } else {
-            ("Ready".to_owned(), kit::TEXT)
+            ("Ready".to_owned(), kit::colors().text)
         };
         let label = format!("{state}  ·  Stepoff {}", env!("CARGO_PKG_VERSION")).to_uppercase();
         let width = kit::tracked(
@@ -1021,7 +1053,7 @@ impl App {
             area,
             &label,
             Font::Medium.id(10.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Max,
             0.6,
         );
@@ -1118,7 +1150,7 @@ impl eframe::App for App {
         self.receive();
         self.shortcuts(ctx);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(kit::CANVAS))
+            .frame(egui::Frame::new().fill(kit::colors().canvas))
             .show(ctx, |ui| {
                 self.top_bar(ui);
                 let full = ui.max_rect();

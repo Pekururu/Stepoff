@@ -77,7 +77,7 @@ impl App {
 
     fn addons_toolbar(&mut self, ui: &mut Ui, body: Rect) {
         let top = body.top();
-        kit::fill(ui, rect(20.0, top, 146.0, 36.0), kit::SURFACE);
+        kit::fill(ui, rect(20.0, top, 146.0, 36.0), kit::colors().surface);
         if kit::tab(
             ui,
             rect(20.0, top, 76.0, 36.0),
@@ -187,7 +187,7 @@ impl App {
     }
 
     fn available_pane(&mut self, ui: &mut Ui, pane: Rect) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         let top = pane.top() + 8.0;
         if kit::tab(
             ui,
@@ -276,7 +276,7 @@ impl App {
             Rect::from_min_max(footer.min, pos2(footer.right() - 180.0, footer.bottom())),
             &left,
             font,
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
         kit::text(
@@ -284,7 +284,7 @@ impl App {
             footer,
             &right,
             Font::Medium.id(11.0),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Max,
         );
     }
@@ -315,7 +315,7 @@ impl App {
                     ),
                     &source.name,
                     font.id(12.5),
-                    kit::TEXT,
+                    kit::colors().text,
                     Align::Min,
                 );
                 let note = match source.status {
@@ -329,7 +329,7 @@ impl App {
                     kit::inset_right(row, 18.0, 154.0, 39.0),
                     &note,
                     Font::Regular.id(11.0),
-                    kit::MUTED,
+                    kit::colors().muted,
                     Align::Max,
                 );
                 if response.clicked() {
@@ -361,8 +361,8 @@ impl App {
             let selected = self.addons.selected.as_ref() == Some(&addon.id);
             kit::row_background(ui, row, selected, false, response.hovered());
             let (status, color) = self.addon_status(addon);
-            let dot = if color == kit::MUTED {
-                kit::TEXT
+            let dot = if color == kit::colors().muted {
+                kit::colors().text
             } else {
                 color
             };
@@ -375,7 +375,7 @@ impl App {
                 ),
                 addon_name(addon),
                 Font::Medium.id(12.0),
-                kit::TEXT,
+                kit::colors().text,
                 Align::Min,
             );
             let version = self
@@ -388,7 +388,7 @@ impl App {
                 kit::inset_right(row, 96.0, 160.0, 37.0),
                 &version.map_or_else(|| size.clone(), |version| format!("v{version}  ·  {size}")),
                 Font::Regular.id(11.0),
-                kit::MUTED,
+                kit::colors().muted,
                 Align::Max,
             );
             kit::pill(ui, kit::inset_right(row, 18.0, 66.0, 19.0), status, color);
@@ -416,7 +416,7 @@ impl App {
                 egui::Align2::LEFT_TOP,
                 addon_name(addon),
                 Font::Semi.id(12.0),
-                kit::ACCENT,
+                kit::colors().accent,
             );
         }
         if response.clicked() || response.secondary_clicked() {
@@ -508,8 +508,8 @@ impl App {
                     kit::row_background(ui, row, selected, false, response.hovered());
                     let (name, source, version, size, status) = columns(row);
                     let (label, color) = self.addon_status(addon);
-                    let dot = if color == kit::MUTED {
-                        kit::TEXT
+                    let dot = if color == kit::colors().muted {
+                        kit::colors().text
                     } else {
                         color
                     };
@@ -519,7 +519,7 @@ impl App {
                         Rect::from_min_max(pos2(name.left() + 14.0, name.top()), name.max),
                         addon_name(addon),
                         Font::Medium.id(12.0),
-                        kit::TEXT,
+                        kit::colors().text,
                         Align::Min,
                     );
                     kit::text(
@@ -527,7 +527,7 @@ impl App {
                         source,
                         &self.source_name(&addon.source_id),
                         Font::Regular.id(11.0),
-                        kit::SECONDARY,
+                        kit::colors().secondary,
                         Align::Min,
                     );
                     let measured = self.measures.get(&addon.id);
@@ -538,7 +538,7 @@ impl App {
                             .and_then(|measure| measure.version.as_deref())
                             .unwrap_or("—"),
                         Font::Mono.id(10.5),
-                        kit::MUTED,
+                        kit::colors().muted,
                         Align::Max,
                     );
                     kit::text(
@@ -546,7 +546,7 @@ impl App {
                         size,
                         &self.size_label(&addon.id),
                         Font::Mono.id(10.5),
-                        kit::SECONDARY,
+                        kit::colors().secondary,
                         Align::Max,
                     );
                     kit::pill(ui, status, label, color);
@@ -602,7 +602,11 @@ impl App {
                     name,
                     &dlc.name,
                     if on { Font::Semi } else { Font::Medium }.id(12.5),
-                    if on { kit::TEXT } else { kit::SECONDARY },
+                    if on {
+                        kit::colors().text
+                    } else {
+                        kit::colors().secondary
+                    },
                     Align::Min,
                 );
                 kit::text(
@@ -614,7 +618,7 @@ impl App {
                         "Official DLC"
                     },
                     Font::Regular.id(11.0),
-                    kit::MUTED,
+                    kit::colors().muted,
                     Align::Min,
                 );
                 kit::text(
@@ -622,15 +626,15 @@ impl App {
                     size,
                     &self.size_label(&id),
                     Font::Mono.id(11.0),
-                    kit::SECONDARY,
+                    kit::colors().secondary,
                     Align::Max,
                 );
                 let (label, color) = match dlc.status {
-                    DlcStatus::Installed => ("Installed", kit::MUTED),
-                    DlcStatus::Disabled => ("Off in Steam", kit::MUTED),
-                    DlcStatus::FilesOnly => ("Files only", kit::ACCENT),
-                    DlcStatus::Incomplete => ("Incomplete", kit::ACCENT),
-                    DlcStatus::Unavailable => ("Not installed", kit::MUTED),
+                    DlcStatus::Installed => ("Installed", kit::colors().muted),
+                    DlcStatus::Disabled => ("Off in Steam", kit::colors().muted),
+                    DlcStatus::FilesOnly => ("Files only", kit::colors().accent),
+                    DlcStatus::Incomplete => ("Incomplete", kit::colors().accent),
+                    DlcStatus::Unavailable => ("Not installed", kit::colors().muted),
                 };
                 kit::pill(ui, status, label, color);
             }
@@ -638,7 +642,7 @@ impl App {
     }
 
     fn groups_pane(&mut self, ui: &mut Ui, pane: Rect) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         kit::tab(
             ui,
             rect(pane.left() + 16.0, pane.top() + 8.0, 128.0, 28.0),
@@ -680,7 +684,7 @@ impl App {
             ui,
             pos2(footer.left() + 3.0, footer.center().y),
             6.0,
-            kit::ACCENT,
+            kit::colors().accent,
         );
         kit::text(
             ui,
@@ -691,7 +695,7 @@ impl App {
                 kit::bytes(self.total_size(&self.modline))
             ),
             Font::Medium.id(11.0),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Min,
         );
         let conflicts = self.conflicts();
@@ -701,9 +705,9 @@ impl App {
             conflicts.as_deref().unwrap_or("No conflicts"),
             Font::Medium.id(11.0),
             if conflicts.is_some() {
-                kit::DANGER
+                kit::colors().danger
             } else {
-                kit::TEXT
+                kit::colors().text
             },
             Align::Max,
         );
@@ -733,8 +737,12 @@ impl App {
             *action = Some(GroupAction::Toggle(group.id.clone(), !active || partial));
         }
         if partial {
-            kit::fill(ui, tick, kit::ACCENT);
-            kit::fill(ui, tick.shrink2(egui::vec2(3.5, 6.5)), kit::CANVAS);
+            kit::fill(ui, tick, kit::colors().accent);
+            kit::fill(
+                ui,
+                tick.shrink2(egui::vec2(3.5, 6.5)),
+                kit::colors().on_accent,
+            );
         }
         kit::text(
             ui,
@@ -744,7 +752,7 @@ impl App {
             ),
             &group.name,
             if active { Font::Semi } else { Font::Medium }.id(12.5),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         let mut addons = kit::count(total, "addon");
@@ -760,7 +768,11 @@ impl App {
                 addons
             },
             if active { Font::Medium } else { Font::Regular }.id(11.0),
-            if active { kit::ACCENT } else { kit::MUTED },
+            if active {
+                kit::colors().accent
+            } else {
+                kit::colors().muted
+            },
             Align::Max,
         );
         if let Some(addon) = response.dnd_release_payload::<DraggedAddon>() {
@@ -790,7 +802,7 @@ impl App {
                 if active {
                     let bar = rect(row.left(), row.top(), 2.0, row.height());
                     ui.painter()
-                        .rect_filled(bar, 0.0, kit::ACCENT.gamma_multiply(0.5));
+                        .rect_filled(bar, 0.0, kit::colors().accent.gamma_multiply(0.5));
                 }
                 let on = self.selection.is_enabled(&group.id, id);
                 let label = self.addon_label(id);
@@ -814,11 +826,11 @@ impl App {
                     &label,
                     Font::Medium.id(12.0),
                     if missing {
-                        kit::DANGER
+                        kit::colors().danger
                     } else if on {
-                        kit::TEXT
+                        kit::colors().text
                     } else {
-                        kit::SECONDARY
+                        kit::colors().secondary
                     },
                     Align::Min,
                 );
@@ -839,7 +851,11 @@ impl App {
                     ),
                     &note,
                     Font::Regular.id(11.0),
-                    if missing { kit::DANGER } else { kit::MUTED },
+                    if missing {
+                        kit::colors().danger
+                    } else {
+                        kit::colors().muted
+                    },
                     Align::Min,
                 );
                 kit::text(
@@ -847,7 +863,7 @@ impl App {
                     kit::inset_right(row, 18.0, 80.0, 37.0),
                     &self.size_label(id),
                     Font::Medium.id(11.0),
-                    kit::SECONDARY,
+                    kit::colors().secondary,
                     Align::Max,
                 );
             }
@@ -937,7 +953,7 @@ pub(super) fn empty(ui: &Ui, area: Rect, title: &str, hint: &str) {
         rect(area.left(), middle - 24.0, area.width(), 24.0),
         title,
         Font::Semi.id(13.0),
-        kit::SECONDARY,
+        kit::colors().secondary,
         Align::Center,
     );
     kit::text(
@@ -945,7 +961,7 @@ pub(super) fn empty(ui: &Ui, area: Rect, title: &str, hint: &str) {
         rect(area.left(), middle, area.width(), 20.0),
         hint,
         Font::Regular.id(11.5),
-        kit::MUTED,
+        kit::colors().muted,
         Align::Center,
     );
 }
@@ -960,7 +976,12 @@ fn folder_glyphs(ui: &Ui, row: Rect, chevron: f32, folder: f32, open: bool) {
         ui,
         kit::inset(row, chevron, 15.0, 15.0),
         arrow,
-        kit::SECONDARY,
+        kit::colors().secondary,
     );
-    kit::icon(ui, kit::inset(row, folder, 15.0, 15.0), glyph, kit::TEXT);
+    kit::icon(
+        ui,
+        kit::inset(row, folder, 15.0, 15.0),
+        glyph,
+        kit::colors().text,
+    );
 }

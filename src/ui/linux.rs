@@ -258,7 +258,7 @@ impl App {
         }
         let area = Rect::from_min_max(pos2(body.left(), top + 52.0), body.max);
         let Some(snapshot) = self.linux.snapshot.take() else {
-            kit::fill(ui, area, kit::SURFACE);
+            kit::fill(ui, area, kit::colors().surface);
             empty(
                 ui,
                 area,
@@ -292,7 +292,7 @@ impl App {
     }
 
     fn teamspeak_panel(&mut self, ui: &mut Ui, area: Rect, voice: &VoiceStatus) {
-        kit::fill(ui, area, kit::SURFACE);
+        kit::fill(ui, area, kit::colors().surface);
         let idle = self.linux.busy.is_none();
         let installed = voice.teamspeak_installed;
         let can_run = voice.prefix_initialized && voice.protontricks_launch_available;
@@ -312,7 +312,7 @@ impl App {
             ui,
             rect(left, y + 44.0, width - 330.0, 34.0),
             help,
-            kit::SECONDARY,
+            kit::colors().secondary,
         );
         let button = kit::inset_right(
             rect(area.left(), y + 12.0, area.width(), 36.0),
@@ -384,7 +384,7 @@ impl App {
             rect(left + 26.0, y + 116.0, width - 26.0, 20.0),
             "Stepoff Dark skin (optional, changes colors only)",
             Font::Medium.id(12.0),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Min,
         );
     }
@@ -400,7 +400,7 @@ impl App {
             text,
             &failure.message,
             Font::Medium.id(11.5),
-            kit::DANGER,
+            kit::colors().danger,
             Align::Min,
         );
         let log = failure.log.clone();
@@ -419,8 +419,8 @@ impl App {
 
     fn checks_view(&mut self, ui: &mut Ui, area: Rect, snapshot: &Snapshot) {
         let (left, right) = panes(area);
-        kit::fill(ui, left, kit::SURFACE);
-        kit::fill(ui, right, kit::SURFACE);
+        kit::fill(ui, left, kit::colors().surface);
+        kit::fill(ui, right, kit::colors().surface);
         let lines = lines(snapshot);
         let count = |wanted: fn(&DiagnosticStatus) -> bool| {
             lines.iter().filter(|line| wanted(&line.status)).count()
@@ -451,9 +451,9 @@ impl App {
                     )
                 });
                 let color = match line.status {
-                    DiagnosticStatus::Fail => kit::DANGER,
-                    DiagnosticStatus::Warning => kit::ACCENT,
-                    DiagnosticStatus::Pass => kit::TEXT,
+                    DiagnosticStatus::Fail => kit::colors().danger,
+                    DiagnosticStatus::Warning => kit::colors().accent,
+                    DiagnosticStatus::Pass => kit::colors().text,
                 };
                 kit::dot(ui, pos2(row.left() + 24.0, row.top() + 19.0), 7.0, color);
                 let (x, width) = (row.left() + 40.0, row.width() - 60.0);
@@ -462,7 +462,7 @@ impl App {
                     rect(x, row.top() + 9.0, width * 0.45, 20.0),
                     &line.label,
                     Font::Semi.id(12.5),
-                    kit::TEXT,
+                    kit::colors().text,
                     Align::Min,
                 );
                 kit::text(
@@ -471,7 +471,7 @@ impl App {
                     &line.summary,
                     Font::Medium.id(11.5),
                     if matches!(line.status, DiagnosticStatus::Pass) {
-                        kit::SECONDARY
+                        kit::colors().secondary
                     } else {
                         color
                     },
@@ -482,7 +482,7 @@ impl App {
                     rect(x, row.top() + 29.0, width, 18.0),
                     &line.detail,
                     Font::Regular.id(11.0),
-                    kit::MUTED,
+                    kit::colors().muted,
                     Align::Min,
                 );
                 if !line.detail.is_empty() {
@@ -525,14 +525,23 @@ impl App {
                     WidgetInfo::labeled(WidgetType::Button, available, format!("Open {label}"))
                 });
                 kit::row_background(ui, row, false, false, available && response.hovered());
-                kit::icon(ui, kit::inset(row, 20.0, 15.0, 15.0), icon, kit::SECONDARY);
+                kit::icon(
+                    ui,
+                    kit::inset(row, 20.0, 15.0, 15.0),
+                    icon,
+                    kit::colors().secondary,
+                );
                 let width = row.width() - 70.0;
                 kit::text(
                     ui,
                     rect(row.left() + 48.0, row.top() + 5.0, width, 18.0),
                     label,
                     Font::Medium.id(12.0),
-                    if available { kit::TEXT } else { kit::MUTED },
+                    if available {
+                        kit::colors().text
+                    } else {
+                        kit::colors().muted
+                    },
                     Align::Min,
                 );
                 kit::text(
@@ -540,7 +549,7 @@ impl App {
                     rect(row.left() + 48.0, row.top() + 23.0, width, 16.0),
                     if available { path } else { "Not created yet" },
                     Font::Mono.id(10.0),
-                    kit::MUTED,
+                    kit::colors().muted,
                     Align::Min,
                 );
                 if available && response.on_hover_text(path).clicked() {
@@ -556,7 +565,7 @@ impl App {
             rect(foot.left(), foot.top() + 4.0, foot.width() - 120.0, 18.0),
             "Windows runtime repair",
             Font::Medium.id(12.0),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         kit::text(
@@ -564,7 +573,7 @@ impl App {
             rect(foot.left(), foot.top() + 22.0, foot.width() - 120.0, 16.0),
             "Only when TeamSpeak or ACRE2 shows an error",
             Font::Regular.id(11.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
         let voice = &snapshot.voice;

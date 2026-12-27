@@ -20,6 +20,7 @@ pub fn isolate(home: &Path) -> std::path::PathBuf {
         std::env::set_var("HOME", home);
         std::env::set_var("USERPROFILE", home);
         std::env::set_var("LOCALAPPDATA", &config);
+        std::env::set_var("APPDATA", home.join("roaming"));
         std::env::set_var("XDG_CONFIG_HOME", &config);
     }
     config

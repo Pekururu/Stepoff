@@ -34,7 +34,7 @@ fn teamspeak_setup_and_system_checks() {
         &home.join(".cache/stepoff"),
         &compat.join("pfx/drive_c"),
         &game,
-        &config.join("armasync"),
+        &config.join("stepoff"),
     ] {
         fs::create_dir_all(folder).unwrap();
     }
@@ -53,7 +53,7 @@ fn teamspeak_setup_and_system_checks() {
     )
     .unwrap();
     fs::write(
-        config.join("armasync/launcher.toml"),
+        config.join("stepoff/launcher.toml"),
         "[[servers]]\nid = \"unit\"\nname = \"Unit\"\naddress = \"example.invalid\"\nport = 2302\npassword = \"fixture-secret\"\n",
     )
     .unwrap();

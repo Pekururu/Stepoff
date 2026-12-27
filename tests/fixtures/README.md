@@ -9,3 +9,10 @@ Regenerate with `python3 scripts/generate-fixtures.py` from the project root.
 The generator records the serialization grammar directly, so a JDK is not
 needed. Tests cover AutoConfig, Events/HashMap membership, nested addon paths,
 duplicate addon names, empty-file sentinels, and path traversal rejection.
+
+## arma3sync
+
+Settings with invented values, written by Arma3Sync's own classes:
+`original` by version 1.6.92, `fork` by github.com/vpzbrig21/Arma3Sync 2026.4.
+To regenerate, compile `Make.java` with the `domain` and `constant` packages of
+that version and run `java Make original|fork <folder>`.

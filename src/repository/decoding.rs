@@ -295,7 +295,7 @@ pub(super) fn walk_directory(
     Ok(())
 }
 
-pub(super) fn list_field<'a>(
+pub(crate) fn list_field<'a>(
     object: &'a ObjectData,
     field: &str,
 ) -> Result<Vec<&'a Value>, RepositoryError> {
@@ -332,7 +332,7 @@ pub(super) fn list_field<'a>(
         .collect()
 }
 
-pub(super) fn decode_root(bytes: &[u8], limit: usize) -> Result<ObjectData, RepositoryError> {
+pub(crate) fn decode_root(bytes: &[u8], limit: usize) -> Result<ObjectData, RepositoryError> {
     let mut raw = Vec::new();
     GzDecoder::new(Cursor::new(bytes))
         .take(limit as u64 + 1)
@@ -361,12 +361,12 @@ pub(super) fn safe_component(name: &str) -> Result<&str, RepositoryError> {
     }
 }
 
-pub(super) fn string_field(object: &ObjectData, name: &str) -> Result<String, RepositoryError> {
+pub(crate) fn string_field(object: &ObjectData, name: &str) -> Result<String, RepositoryError> {
     optional_string_field(object, name)
         .ok_or_else(|| RepositoryError::Unsupported(format!("missing {name}")))
 }
 
-pub(super) fn optional_string_field(object: &ObjectData, name: &str) -> Option<String> {
+pub(crate) fn optional_string_field(object: &ObjectData, name: &str) -> Option<String> {
     object.get_field(name)?.string().map(ToOwned::to_owned)
 }
 
@@ -377,7 +377,7 @@ pub(super) fn bool_field(object: &ObjectData, name: &str) -> Option<bool> {
     }
 }
 
-pub(super) fn int_field(object: &ObjectData, name: &str) -> Result<i32, RepositoryError> {
+pub(crate) fn int_field(object: &ObjectData, name: &str) -> Result<i32, RepositoryError> {
     match object.get_field(name).and_then(Value::primitive) {
         Some(PrimitiveType::Int(value)) => Ok(*value),
         _ => Err(RepositoryError::Unsupported(format!(

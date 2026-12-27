@@ -61,12 +61,12 @@ impl App {
     }
 
     pub(super) fn welcome_dialog(&mut self, ctx: &Context) {
-        // A folder without the game in it does not count.
-        let arma = self.options.environment.game_directory.clone();
-        let arma = arma.filter(|_| self.blocker.is_none());
+        let arma = self.game.clone();
         let found = arma.is_some();
         let mut skip = false;
-        let closed = kit::modal(ctx, "welcome", vec2(840.0, 440.0), |ui, area| {
+        let import = self.has_arma3sync;
+        let shift = if import { 64.0 } else { 0.0 };
+        let closed = kit::modal(ctx, "welcome", vec2(840.0, 440.0 + shift), |ui, area| {
             let left = self.trail_side(ui, area, if found { 2 } else { 1 });
             let width = area.right() - 32.0 - left;
             side_title(
@@ -100,18 +100,41 @@ impl App {
                 self.pick_folder(FolderTarget::Game, "Select your Arma 3 folder");
             }
 
-            let second = row(172.0, 112.0);
+            if import {
+                let place = row(172.0, 56.0);
+                step(
+                    ui,
+                    place,
+                    2,
+                    State::Now,
+                    "Coming from Arma3Sync?",
+                    "Take over its repositories, servers, groups and profiles.",
+                );
+                if kit::button("Import")
+                    .primary()
+                    .show(ui, kit::inset_right(place, 16.0, 100.0, 36.0))
+                    .clicked()
+                {
+                    self.open_import(None);
+                }
+            }
+
+            let second = row(172.0 + shift, 112.0);
             step(
                 ui,
                 second,
                 2,
-                State::Now,
-                "Get your mods",
+                if import { State::Later } else { State::Now },
+                if import {
+                    "Or start fresh"
+                } else {
+                    "Get your mods"
+                },
                 "Your unit gives you its repository address. Mods you already have work too.",
             );
             let place = |x: f32, width: f32| rect(left + x, second.top() + 62.0, width, 36.0);
             let mut repository = kit::button("Add a repository");
-            if found {
+            if found && !import {
                 repository = repository.primary();
             }
             if repository.show(ui, place(56.0, 140.0)).clicked() {
@@ -133,7 +156,7 @@ impl App {
 
             step(
                 ui,
-                row(292.0, 56.0),
+                row(292.0 + shift, 56.0),
                 3,
                 State::Later,
                 "Choose a server and start",
@@ -164,13 +187,13 @@ impl App {
             );
             for (index, (name, text)) in news().enumerate() {
                 let y = area.top() + 118.0 + index as f32 * 56.0;
-                kit::dot(ui, pos2(left + 5.0, y + 11.0), 6.0, kit::ACCENT);
+                kit::dot(ui, pos2(left + 5.0, y + 11.0), 6.0, kit::colors().accent);
                 kit::text(
                     ui,
                     rect(left + 20.0, y, width - 20.0, 20.0),
                     name,
                     Font::Semi.id(12.5),
-                    kit::TEXT,
+                    kit::colors().text,
                     Align::Min,
                 );
                 kit::text(
@@ -178,7 +201,7 @@ impl App {
                     rect(left + 20.0, y + 20.0, width - 20.0, 18.0),
                     text,
                     Font::Medium.id(11.5),
-                    kit::SECONDARY,
+                    kit::colors().secondary,
                     Align::Min,
                 );
             }
@@ -213,7 +236,7 @@ pub(super) fn side_title(ui: &Ui, area: Rect, title: &str, under: &str) {
         rect(left, area.top() + 40.0, width, 30.0),
         title,
         Font::Bold.id(20.0),
-        kit::TEXT,
+        kit::colors().text,
         Align::Min,
     );
     kit::text(
@@ -221,7 +244,7 @@ pub(super) fn side_title(ui: &Ui, area: Rect, title: &str, under: &str) {
         rect(left, area.top() + 72.0, width, 18.0),
         under,
         Font::Medium.id(12.0),
-        kit::SECONDARY,
+        kit::colors().secondary,
         Align::Min,
     );
 }
@@ -235,24 +258,36 @@ enum State {
 
 fn step(ui: &Ui, area: Rect, number: usize, state: State, title: &str, text: &str) {
     let now = state == State::Now;
-    kit::fill(ui, area, if now { kit::INPUT } else { kit::SURFACE });
+    kit::fill(
+        ui,
+        area,
+        if now {
+            kit::colors().input
+        } else {
+            kit::colors().surface
+        },
+    );
     if now {
         kit::fill(
             ui,
             rect(area.left(), area.top(), 2.0, area.height()),
-            kit::ACCENT,
+            kit::colors().accent,
         );
     }
     let mark = rect(area.left() + 16.0, area.top() + 17.0, 22.0, 22.0);
     if state == State::Done {
-        kit::icon(ui, mark.shrink(4.0), "check", kit::TEXT);
+        kit::icon(ui, mark.shrink(4.0), "check", kit::colors().text);
     } else {
         kit::text(
             ui,
             mark,
             &number.to_string(),
             Font::Bold.id(13.0),
-            if now { kit::ACCENT } else { kit::MUTED },
+            if now {
+                kit::colors().accent
+            } else {
+                kit::colors().muted
+            },
             Align::Center,
         );
     }
@@ -270,7 +305,11 @@ fn step(ui: &Ui, area: Rect, number: usize, state: State, title: &str, text: &st
         line(10.0, 20.0),
         title,
         Font::Semi.id(13.0),
-        if later { kit::SECONDARY } else { kit::TEXT },
+        if later {
+            kit::colors().secondary
+        } else {
+            kit::colors().text
+        },
         Align::Min,
     );
     kit::text(
@@ -278,7 +317,11 @@ fn step(ui: &Ui, area: Rect, number: usize, state: State, title: &str, text: &st
         line(30.0, 18.0),
         text,
         Font::Medium.id(11.5),
-        if later { kit::MUTED } else { kit::SECONDARY },
+        if later {
+            kit::colors().muted
+        } else {
+            kit::colors().secondary
+        },
         Align::Min,
     );
 }

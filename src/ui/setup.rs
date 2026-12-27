@@ -365,7 +365,7 @@ impl Setup {
             }
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(kit::CANVAS))
+            .frame(egui::Frame::new().fill(kit::colors().canvas))
             .show(ctx, |ui| {
                 let full = rect(0.0, 0.0, SIZE[0], SIZE[1]);
                 let drag = ui.interact(
@@ -389,7 +389,7 @@ impl Setup {
                 ui.painter().rect_stroke(
                     full,
                     0.0,
-                    Stroke::new(1.0_f32, kit::BORDER),
+                    Stroke::new(1.0_f32, kit::colors().border),
                     StrokeKind::Inside,
                 );
             });
@@ -426,7 +426,7 @@ impl Setup {
         title(ui, "Install Stepoff", "Arma 3 launcher and addon sync");
         kit::subheading(ui, rect(LEFT, 136.0, WIDTH, 14.0), "INSTALL FOLDER");
         let field = rect(LEFT, 156.0, WIDTH - 92.0, 36.0);
-        kit::fill(ui, field, kit::INPUT);
+        kit::fill(ui, field, kit::colors().input);
         mono(ui, field.shrink2([12.0, 0.0].into()), &self.folder, 34);
         ui.interact(field, ui.id().with("folder"), Sense::hover())
             .on_hover_text(self.folder.display().to_string());
@@ -460,11 +460,11 @@ impl Setup {
             line,
             &installed,
             Font::Medium.id(16.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
         let (x, y) = (LEFT + width + 14.0, line.center().y);
-        let stroke = Stroke::new(1.5_f32, kit::MUTED);
+        let stroke = Stroke::new(1.5_f32, kit::colors().muted);
         let tip = pos2(x + 16.0, y);
         for from in [pos2(x, y), pos2(x + 11.0, y - 5.0), pos2(x + 11.0, y + 5.0)] {
             ui.painter().line_segment([from, tip], stroke);
@@ -474,14 +474,14 @@ impl Setup {
             rect(x + 30.0, 128.0, 140.0, 24.0),
             VERSION,
             Font::Bold.id(16.0),
-            kit::ACCENT,
+            kit::colors().accent,
             Align::Min,
         );
         if !older {
             kit::subheading(ui, rect(LEFT, 176.0, WIDTH, 14.0), "WHAT'S NEW");
             for (index, news) in super::welcome::news().map(|(name, _)| name).enumerate() {
                 let y = 196.0 + index as f32 * 22.0;
-                kit::dot(ui, pos2(LEFT + 4.5, y + 10.0), 5.0, kit::ACCENT);
+                kit::dot(ui, pos2(LEFT + 4.5, y + 10.0), 5.0, kit::colors().accent);
                 body(ui, rect(LEFT + 18.0, y, WIDTH - 18.0, 20.0), news);
             }
         }
@@ -503,7 +503,7 @@ impl Setup {
             ui,
             rect(LEFT, 192.0, WIDTH, 40.0),
             "Repair puts the program files back. Your settings stay as they are.",
-            kit::SECONDARY,
+            kit::colors().secondary,
         );
         if secondary(ui, "Uninstall") {
             self.job = Job::Uninstall;
@@ -523,7 +523,7 @@ impl Setup {
             ui,
             rect(LEFT, 136.0, WIDTH, 20.0),
             "Your mods and repository folders are not touched.",
-            kit::SECONDARY,
+            kit::colors().secondary,
         );
         if checkbox(ui, 182.0, "Also delete my settings", self.delete_settings) {
             self.delete_settings = !self.delete_settings;
@@ -533,7 +533,7 @@ impl Setup {
             rect(LEFT + 26.0, 202.0, WIDTH - 26.0, 18.0),
             "Profiles, addon groups, servers and repositories",
             Font::Medium.id(11.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
         if secondary(ui, "Cancel") {
@@ -568,7 +568,11 @@ impl Setup {
             ui,
             pos2(LEFT + 23.0, row.center().y),
             8.0,
-            if running { kit::ACCENT } else { kit::TEXT },
+            if running {
+                kit::colors().accent
+            } else {
+                kit::colors().text
+            },
         );
         kit::text(
             ui,
@@ -579,7 +583,7 @@ impl Setup {
                 "Stepoff is closed"
             },
             Font::Semi.id(12.0),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         kit::paragraph(
@@ -590,7 +594,7 @@ impl Setup {
             } else {
                 "Closing it stops any download in progress. You can start the sync again afterwards."
             },
-            kit::SECONDARY,
+            kit::colors().secondary,
         );
         if secondary(ui, "Cancel") {
             self.page = Page::Ask;
@@ -626,7 +630,14 @@ impl Setup {
         } else {
             "Copying files"
         };
-        kit::text(ui, line, what, Font::Semi.id(12.0), kit::TEXT, Align::Min);
+        kit::text(
+            ui,
+            line,
+            what,
+            Font::Semi.id(12.0),
+            kit::colors().text,
+            Align::Min,
+        );
         let progress = self.progress();
         if let Some(done) = progress {
             let percent = format!("{:.0}%", done * 100.0);
@@ -635,7 +646,7 @@ impl Setup {
                 line,
                 &percent,
                 Font::Mono.id(11.0),
-                kit::ACCENT,
+                kit::colors().accent,
                 Align::Max,
             );
         }
@@ -672,18 +683,28 @@ impl Setup {
         for (index, (name, state, good)) in [Some(arma), settings].into_iter().flatten().enumerate()
         {
             let row = rect(LEFT, 156.0 + index as f32 * 44.0, WIDTH, 36.0);
-            kit::fill(ui, row, kit::INPUT);
+            kit::fill(ui, row, kit::colors().input);
             if good {
-                kit::icon(ui, kit::inset(row, 12.0, 14.0, 14.0), "check", kit::TEXT);
+                kit::icon(
+                    ui,
+                    kit::inset(row, 12.0, 14.0, 14.0),
+                    "check",
+                    kit::colors().text,
+                );
             } else {
-                kit::dot(ui, pos2(LEFT + 19.0, row.center().y), 7.0, kit::MUTED);
+                kit::dot(
+                    ui,
+                    pos2(LEFT + 19.0, row.center().y),
+                    7.0,
+                    kit::colors().muted,
+                );
             }
             kit::text(
                 ui,
                 kit::inset(row, 36.0, 150.0, 36.0),
                 name,
                 Font::Semi.id(12.0),
-                kit::TEXT,
+                kit::colors().text,
                 Align::Min,
             );
             kit::text(
@@ -691,7 +712,7 @@ impl Setup {
                 kit::inset_right(row, 12.0, 160.0, 36.0),
                 state,
                 Font::Medium.id(11.0),
-                kit::SECONDARY,
+                kit::colors().secondary,
                 Align::Max,
             );
         }
@@ -746,14 +767,14 @@ impl Setup {
             },
         );
         let row = rect(LEFT, 144.0, WIDTH, 60.0);
-        kit::fill(ui, row, kit::INPUT);
-        kit::fill(ui, rect(LEFT, 144.0, 2.0, 60.0), kit::DANGER);
+        kit::fill(ui, row, kit::colors().input);
+        kit::fill(ui, rect(LEFT, 144.0, 2.0, 60.0), kit::colors().danger);
         kit::text(
             ui,
             rect(LEFT + 16.0, 154.0, WIDTH - 32.0, 18.0),
             &failure.title,
             Font::Semi.id(12.0),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         kit::text(
@@ -761,7 +782,7 @@ impl Setup {
             rect(LEFT + 16.0, 175.0, WIDTH - 32.0, 18.0),
             &failure.detail,
             Font::Mono.id(11.0),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Min,
         );
         ui.interact(row, ui.id().with("failure"), Sense::hover())
@@ -771,7 +792,7 @@ impl Setup {
                 ui,
                 rect(LEFT, 220.0, WIDTH, 40.0),
                 "Pick another folder, or check that you can save files there.",
-                kit::SECONDARY,
+                kit::colors().secondary,
             );
         }
         if log.is_file()
@@ -827,9 +848,21 @@ fn window_buttons(ui: &Ui, can_close: bool) {
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
         if enabled && response.hovered() {
             let close = name == "win-close";
-            kit::fill(ui, area, if close { kit::DANGER } else { kit::INPUT });
+            kit::fill(
+                ui,
+                area,
+                if close {
+                    kit::colors().danger
+                } else {
+                    kit::colors().input
+                },
+            );
         }
-        let color = if enabled { kit::SECONDARY } else { kit::BORDER };
+        let color = if enabled {
+            kit::colors().secondary
+        } else {
+            kit::colors().border
+        };
         kit::icon(ui, area.shrink(8.0), name, color);
         if enabled && response.clicked() {
             ui.ctx().send_viewport_cmd(command);
@@ -840,10 +873,10 @@ fn window_buttons(ui: &Ui, can_close: bool) {
 fn title(ui: &Ui, heading: &str, under: &str) {
     let font = Font::Bold.id(22.0);
     let line = rect(LEFT, 52.0, WIDTH, 30.0);
-    kit::text(ui, line, heading, font, kit::TEXT, Align::Min);
+    kit::text(ui, line, heading, font, kit::colors().text, Align::Min);
     let font = Font::Medium.id(12.0);
     let line = rect(LEFT, 86.0, WIDTH, 18.0);
-    kit::text(ui, line, under, font, kit::SECONDARY, Align::Min);
+    kit::text(ui, line, under, font, kit::colors().secondary, Align::Min);
     // The page is painted, so tell screen readers (and tests) what it says.
     ui.interact(
         rect(LEFT, 52.0, WIDTH, 52.0),
@@ -855,18 +888,25 @@ fn title(ui: &Ui, heading: &str, under: &str) {
 
 fn body(ui: &Ui, at: Rect, value: &str) {
     let font = Font::Medium.id(12.0);
-    kit::text(ui, at, value, font, kit::TEXT, Align::Min);
+    kit::text(ui, at, value, font, kit::colors().text, Align::Min);
 }
 
 fn note(ui: &Ui, y: f32, value: &str) {
     let font = Font::Medium.id(11.0);
     let line = rect(LEFT, y, WIDTH, 18.0);
-    kit::text(ui, line, value, font, kit::MUTED, Align::Min);
+    kit::text(ui, line, value, font, kit::colors().muted, Align::Min);
 }
 
 fn mono(ui: &Ui, at: Rect, path: &Path, limit: usize) {
     let font = Font::Mono.id(11.0);
-    kit::text(ui, at, &shorten(path, limit), font, kit::TEXT, Align::Min);
+    kit::text(
+        ui,
+        at,
+        &shorten(path, limit),
+        font,
+        kit::colors().text,
+        Align::Min,
+    );
 }
 
 /// A checkbox whose label can be clicked as well.
@@ -993,8 +1033,8 @@ fn remove(folder: &Path, log: &Path, delete_settings: bool) -> Result<(), Failur
 fn found() -> Found {
     let settings = if crate::persistence::config_path("").is_ok_and(|path| path.is_dir()) {
         Some(("Stepoff settings", "Kept as they were"))
-    } else if crate::persistence::armasync_settings().is_some() {
-        Some(("Armasync settings", "Copied on first start"))
+    } else if crate::arma3sync::find().is_some() {
+        Some(("Arma3Sync settings", "Import on first start"))
     } else {
         None
     };

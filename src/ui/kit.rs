@@ -5,21 +5,72 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontFamily, FontId, Id, Rect, Response, Sense, Stroke,
     StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, text::LayoutJob, vec2,
 };
-use std::{collections::HashMap, sync::Arc, sync::LazyLock};
+use std::{cell::Cell, collections::HashMap, sync::Arc, sync::LazyLock};
 
-pub const CANVAS: Color32 = Color32::from_rgb(0x14, 0x17, 0x18);
-pub const SURFACE: Color32 = Color32::from_rgb(0x20, 0x24, 0x26);
-pub const INPUT: Color32 = Color32::from_rgb(0x2d, 0x33, 0x35);
-pub const BORDER: Color32 = Color32::from_rgb(0x41, 0x49, 0x4b);
-pub const MUTED: Color32 = Color32::from_rgb(0x88, 0x93, 0x93);
-pub const SECONDARY: Color32 = Color32::from_rgb(0xab, 0xb5, 0xb5);
-pub const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe9, 0xe8);
-pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0xb5, 0x47);
-pub const DANGER: Color32 = Color32::from_rgb(0xd6, 0x6b, 0x65);
-const HOVER: Color32 = Color32::from_rgb(0x38, 0x3f, 0x42);
-const ROW_HOVER: Color32 = Color32::from_rgb(0x26, 0x2b, 0x2d);
-const ACCENT_HOVER: Color32 = Color32::from_rgb(0xff, 0xc4, 0x6b);
-const DANGER_HOVER: Color32 = Color32::from_rgb(0xe3, 0x83, 0x7e);
+use crate::look;
+
+/// Every shade of the interface.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub canvas: Color32,
+    pub surface: Color32,
+    pub input: Color32,
+    pub border: Color32,
+    pub muted: Color32,
+    pub secondary: Color32,
+    pub text: Color32,
+    pub accent: Color32,
+    /// Text and icons on top of the accent colour.
+    pub on_accent: Color32,
+    pub danger: Color32,
+    hover: Color32,
+    row_hover: Color32,
+    accent_hover: Color32,
+    danger_hover: Color32,
+}
+
+impl Colors {
+    /// With the default colours these are the design's own shades.
+    fn new(base: &look::Colors) -> Self {
+        let shade = |part| color(look::mix(base.background, base.text, part));
+        let on_accent = [base.background, base.text]
+            .into_iter()
+            .max_by(|left, right| {
+                look::contrast(base.accent, *left).total_cmp(&look::contrast(base.accent, *right))
+            })
+            .unwrap_or(base.background);
+        Self {
+            canvas: color(base.background),
+            surface: shade(0.06),
+            input: shade(0.125),
+            border: shade(0.23),
+            muted: shade(0.565),
+            secondary: shade(0.74),
+            text: color(base.text),
+            accent: color(base.accent),
+            on_accent: color(on_accent),
+            // Fixed, so that a problem looks the same in every palette.
+            danger: Color32::from_rgb(0xd6, 0x6b, 0x65),
+            hover: shade(0.18),
+            row_hover: shade(0.09),
+            accent_hover: color(look::mix(base.accent, [255; 3], 0.2)),
+            danger_hover: Color32::from_rgb(0xe3, 0x83, 0x7e),
+        }
+    }
+}
+
+thread_local! {
+    static COLORS: Cell<Colors> = Cell::new(Colors::new(&look::Colors::default()));
+}
+
+pub fn colors() -> Colors {
+    COLORS.get()
+}
+
+pub fn color([red, green, blue]: look::Rgb) -> Color32 {
+    Color32::from_rgb(red, green, blue)
+}
+
 const RADIUS: CornerRadius = CornerRadius::same(2);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,23 +148,40 @@ pub fn install(ctx: &egui::Context) {
     ] {
         style.text_styles.insert(text, font);
     }
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_style(style);
+    apply(ctx, &look::Colors::default());
+}
+
+/// Colours everything from here on.
+pub fn apply(ctx: &egui::Context, base: &look::Colors) {
+    COLORS.set(Colors::new(base));
+    let mut style = (*ctx.style()).clone();
     let visuals = &mut style.visuals;
     *visuals = egui::Visuals::dark();
-    visuals.panel_fill = CANVAS;
-    visuals.window_fill = SURFACE;
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.panel_fill = colors().canvas;
+    visuals.window_fill = colors().surface;
+    visuals.window_stroke = Stroke::new(1.0_f32, colors().border);
     visuals.window_corner_radius = RADIUS;
     visuals.menu_corner_radius = RADIUS;
-    visuals.extreme_bg_color = INPUT;
-    visuals.selection.bg_fill = Color32::from_rgb(0x6b, 0x52, 0x2b);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.text_cursor.stroke.color = ACCENT;
+    visuals.extreme_bg_color = colors().input;
+    visuals.selection.bg_fill = color(look::mix(base.background, base.accent, 0.37));
+    visuals.selection.stroke = Stroke::new(1.0_f32, colors().accent);
+    visuals.text_cursor.stroke.color = colors().accent;
     for (widget, fill, stroke) in [
-        (&mut visuals.widgets.noninteractive, SURFACE, SECONDARY),
-        (&mut visuals.widgets.inactive, SURFACE, TEXT),
-        (&mut visuals.widgets.hovered, HOVER, TEXT),
-        (&mut visuals.widgets.active, HOVER, ACCENT),
-        (&mut visuals.widgets.open, INPUT, TEXT),
+        (
+            &mut visuals.widgets.noninteractive,
+            colors().surface,
+            colors().secondary,
+        ),
+        (
+            &mut visuals.widgets.inactive,
+            colors().surface,
+            colors().text,
+        ),
+        (&mut visuals.widgets.hovered, colors().hover, colors().text),
+        (&mut visuals.widgets.active, colors().hover, colors().accent),
+        (&mut visuals.widgets.open, colors().input, colors().text),
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
@@ -122,8 +190,7 @@ pub fn install(ctx: &egui::Context) {
         widget.corner_radius = RADIUS;
         widget.expansion = 0.0;
     }
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    ctx.set_theme(egui::Theme::Dark);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, colors().border);
     ctx.set_style(style);
 }
 
@@ -197,7 +264,7 @@ static ICONS: LazyLock<HashMap<&'static str, Arc<[u8]>>> = LazyLock::new(|| {
 });
 
 fn is_multicolour(name: &str) -> bool {
-    name.starts_with("folder") || name.starts_with("repo-badge") || name == "stepoff"
+    name.starts_with("repo-badge") || name == "stepoff"
 }
 
 pub fn icon(ui: &Ui, rect: Rect, name: &'static str, color: Color32) {
@@ -207,6 +274,9 @@ pub fn icon(ui: &Ui, rect: Rect, name: &'static str, color: Color32) {
     };
     let tint = if is_multicolour(name) {
         Color32::WHITE
+    } else if name.starts_with("folder") {
+        // Drawn in greys, so that it keeps its shading in every palette.
+        colors().accent
     } else {
         color
     };
@@ -295,22 +365,46 @@ pub fn caption(ui: &Ui, rect: Rect, value: &str, align: Align) {
         rect,
         &value.to_uppercase(),
         Font::Medium.id(10.0),
-        MUTED,
+        colors().muted,
         align,
         0.6,
     );
 }
 
 pub fn column(ui: &Ui, rect: Rect, value: &str, align: Align) {
-    tracked(ui, rect, value, Font::Semi.id(9.5), MUTED, align, 0.7);
+    tracked(
+        ui,
+        rect,
+        value,
+        Font::Semi.id(9.5),
+        colors().muted,
+        align,
+        0.7,
+    );
 }
 
 pub fn heading(ui: &Ui, rect: Rect, value: &str) {
-    tracked(ui, rect, value, Font::Semi.id(11.0), TEXT, Align::Min, 0.8);
+    tracked(
+        ui,
+        rect,
+        value,
+        Font::Semi.id(11.0),
+        colors().text,
+        Align::Min,
+        0.8,
+    );
 }
 
 pub fn subheading(ui: &Ui, rect: Rect, value: &str) {
-    tracked(ui, rect, value, Font::Semi.id(10.0), MUTED, Align::Min, 0.8);
+    tracked(
+        ui,
+        rect,
+        value,
+        Font::Semi.id(10.0),
+        colors().muted,
+        Align::Min,
+        0.8,
+    );
 }
 
 pub fn pill(ui: &Ui, rect: Rect, value: &str, color: Color32) {
@@ -325,18 +419,18 @@ pub fn pill(ui: &Ui, rect: Rect, value: &str, color: Color32) {
     );
 }
 
-fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
+pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
             RADIUS,
-            Stroke::new(1.5_f32, ACCENT),
+            Stroke::new(1.5_f32, colors().accent),
             StrokeKind::Outside,
         );
     }
 }
 
-fn clickable(ui: &Ui, rect: Rect, id: Id, label: &str, enabled: bool) -> Response {
+pub fn clickable(ui: &Ui, rect: Rect, id: Id, label: &str, enabled: bool) -> Response {
     let response = ui.interact(
         rect,
         id,
@@ -425,30 +519,35 @@ impl Button<'_> {
             ui,
             rect,
             match (primary, hot) {
-                (true, true) if self.danger => DANGER_HOVER,
-                (true, false) if self.danger => DANGER,
-                (true, true) => ACCENT_HOVER,
-                (true, false) => ACCENT,
-                (false, true) => HOVER,
-                (false, false) => INPUT,
+                (true, true) if self.danger => colors().danger_hover,
+                (true, false) if self.danger => colors().danger,
+                (true, true) => colors().accent_hover,
+                (true, false) => colors().accent,
+                (false, true) => colors().hover,
+                (false, false) => colors().input,
             },
         );
         if !primary {
             ui.painter().rect_stroke(
                 rect,
                 RADIUS,
-                Stroke::new(1.0_f32, BORDER),
+                Stroke::new(1.0_f32, colors().border),
                 StrokeKind::Inside,
             );
         }
         let color = match (primary, self.enabled) {
-            (true, _) => CANVAS,
-            (false, true) => TEXT,
-            (false, false) => MUTED,
+            (true, _) if self.danger => colors().canvas,
+            (true, _) => colors().on_accent,
+            (false, true) => colors().text,
+            (false, false) => colors().muted,
         };
         if self.icon_only {
             if let Some(name) = self.icon {
-                let color = if self.enabled { SECONDARY } else { BORDER };
+                let color = if self.enabled {
+                    colors().secondary
+                } else {
+                    colors().border
+                };
                 icon(
                     ui,
                     Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
@@ -476,7 +575,11 @@ impl Button<'_> {
                 ui,
                 self::rect(left, rect.center().y - 6.5, 13.0, 13.0),
                 name,
-                if primary { CANVAS } else { SECONDARY },
+                if primary {
+                    colors().on_accent
+                } else {
+                    colors().secondary
+                },
             );
             let label = Rect::from_min_max(pos2(left + 20.0, rect.top()), rect.max);
             text(ui, label, self.label, font, color, Align::Min);
@@ -495,14 +598,18 @@ pub fn tab(ui: &Ui, rect: Rect, label: &str, glyph: Option<&'static str>, active
         ui,
         rect,
         if active {
-            INPUT
+            colors().input
         } else if response.hovered() {
-            ROW_HOVER
+            colors().row_hover
         } else {
-            SURFACE
+            colors().surface
         },
     );
-    let color = if active { TEXT } else { SECONDARY };
+    let color = if active {
+        colors().text
+    } else {
+        colors().secondary
+    };
     let font = if active { Font::Semi } else { Font::Medium };
     let size = if rect.height() < 30.0 { 11.5 } else { 12.0 };
     if let Some(name) = glyph {
@@ -516,7 +623,7 @@ pub fn tab(ui: &Ui, rect: Rect, label: &str, glyph: Option<&'static str>, active
         fill(
             ui,
             self::rect(rect.left(), rect.bottom() - 2.0, rect.width(), 2.0),
-            ACCENT,
+            colors().accent,
         );
     }
     focus_ring(ui, rect, &response);
@@ -539,16 +646,24 @@ pub fn checkbox(
     let response = ui.interact(rect.expand(4.0), ui.id().with(("check", salt)), sense);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, label));
     if on {
-        fill(ui, rect, if enabled { ACCENT } else { MUTED });
-        icon(ui, rect.shrink(2.0), "check", CANVAS);
+        fill(
+            ui,
+            rect,
+            if enabled {
+                colors().accent
+            } else {
+                colors().muted
+            },
+        );
+        icon(ui, rect.shrink(2.0), "check", colors().on_accent);
     } else {
-        fill(ui, rect, INPUT);
+        fill(ui, rect, colors().input);
         let border = if !enabled {
-            BORDER
+            colors().border
         } else if response.hovered() {
-            ACCENT
+            colors().accent
         } else {
-            MUTED
+            colors().muted
         };
         ui.painter().rect_stroke(
             rect,
@@ -564,12 +679,19 @@ pub fn checkbox(
 /// Background of a list row: selected rows get the lighter fill and amber bar.
 pub fn row_background(ui: &Ui, rect: Rect, selected: bool, bar: bool, hovered: bool) {
     if selected || hovered {
-        ui.painter()
-            .rect_filled(rect, 0.0, if selected { INPUT } else { ROW_HOVER });
+        ui.painter().rect_filled(
+            rect,
+            0.0,
+            if selected {
+                colors().input
+            } else {
+                colors().row_hover
+            },
+        );
     }
     if bar {
         let bar = self::rect(rect.left(), rect.top(), 2.0, rect.height());
-        ui.painter().rect_filled(bar, 0.0, ACCENT);
+        ui.painter().rect_filled(bar, 0.0, colors().accent);
     }
 }
 
@@ -596,7 +718,15 @@ pub fn dropdown(
     status: Option<Color32>,
 ) -> Response {
     let response = clickable(ui, rect, ui.id().with(("dropdown", label)), label, true);
-    fill(ui, rect, if response.hovered() { HOVER } else { INPUT });
+    fill(
+        ui,
+        rect,
+        if response.hovered() {
+            colors().hover
+        } else {
+            colors().input
+        },
+    );
     let mut left = 12.0;
     if let Some(color) = status {
         dot(ui, pos2(rect.left() + 15.5, rect.center().y), 7.0, color);
@@ -611,14 +741,14 @@ pub fn dropdown(
         value_rect,
         value,
         Font::Regular.id(12.0),
-        TEXT,
+        colors().text,
         Align::Min,
     );
     icon(
         ui,
         inset_right(rect, 10.0, 12.0, 12.0),
         "chevron-down",
-        SECONDARY,
+        colors().secondary,
     );
     focus_ring(ui, rect, &response);
     response
@@ -660,7 +790,7 @@ pub fn input(
     hint: &str,
     mono: bool,
 ) -> Response {
-    fill(ui, rect, INPUT);
+    fill(ui, rect, colors().input);
     let font = if mono { Font::Mono } else { Font::Regular }.id(12.0);
     let response = ui.put(
         Rect::from_center_size(rect.center(), vec2(rect.width() - 24.0, 18.0)),
@@ -669,7 +799,7 @@ pub fn input(
             .margin(Vec2::ZERO)
             .vertical_align(Align::Center)
             .font(font)
-            .text_color(TEXT)
+            .text_color(colors().text)
             .hint_text(hint),
     );
     ui.ctx()
@@ -681,7 +811,7 @@ pub fn input(
 /// Small bar chart, newest value on the right, scaled to its highest bar.
 pub fn bars(ui: &Ui, area: Rect, values: impl DoubleEndedIterator<Item = f32> + Clone) {
     const STEP: f32 = 4.0;
-    fill(ui, area, INPUT);
+    fill(ui, area, colors().input);
     let count = (area.width() / STEP) as usize;
     let recent = values.rev().take(count);
     let highest = recent.clone().fold(1.0, f32::max);
@@ -691,13 +821,13 @@ pub fn bars(ui: &Ui, area: Rect, values: impl DoubleEndedIterator<Item = f32> + 
         fill(
             ui,
             rect(left + 1.0, area.bottom() - height, STEP - 1.0, height),
-            ACCENT,
+            colors().accent,
         );
     }
 }
 
 pub fn progress(ui: &Ui, rect: Rect, fraction: Option<f32>) {
-    fill(ui, rect, INPUT);
+    fill(ui, rect, colors().input);
     let (start, width) = match fraction {
         Some(fraction) => (0.0, fraction.clamp(0.0, 1.0)),
         None => {
@@ -711,7 +841,7 @@ pub fn progress(ui: &Ui, rect: Rect, fraction: Option<f32>) {
     let right = (rect.left() + rect.width() * (start + width)).min(rect.right());
     if right > left {
         let bar = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-        fill(ui, bar, ACCENT);
+        fill(ui, bar, colors().accent);
     }
 }
 
@@ -727,11 +857,11 @@ pub fn modal(
         .backdrop_color(Color32::from_rgba_unmultiplied(0x0c, 0x0f, 0x10, 190))
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            fill(ui, rect, SURFACE);
+            fill(ui, rect, colors().surface);
             fill(
                 ui,
                 self::rect(rect.left(), rect.top(), rect.width(), 2.0),
-                ACCENT,
+                colors().accent,
             );
             content(ui, rect);
         })

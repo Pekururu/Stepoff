@@ -16,9 +16,8 @@ use stepoff::{
 #[test]
 fn legacy_config_and_proton_launch() {
     // Use a subprocess so HOME, XDG_CONFIG_HOME and PATH are scoped to this
-    // fixture and the test leaves the user's Steam and Armasync data alone.
+    // fixture and the test leaves the user's Steam and Stepoff data alone.
     if std::env::var_os("STEPOFF_LAUNCH_FIXTURE").is_some() {
-        stepoff::persistence::import_armasync().unwrap();
         let selection = launch_selection::load().unwrap();
         assert_eq!(selection.player_profile.as_deref(), Some("Test Pilot"));
         let groups = addon_groups::list().unwrap();
@@ -83,7 +82,7 @@ fn legacy_config_and_proton_launch() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path();
     let tools = home.join("bin");
-    let legacy = home.join(".config/armasync");
+    let legacy = home.join(".config/stepoff");
     let steam_library = home.join(".local/share/Steam/steamapps");
     fs::create_dir_all(&tools).unwrap();
     fs::create_dir_all(&legacy).unwrap();

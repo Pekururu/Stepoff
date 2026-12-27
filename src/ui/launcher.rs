@@ -7,7 +7,7 @@ use super::{
     addons::{panes, plain_path},
     kit::{self, Font, rect},
 };
-use crate::launcher_options::LauncherSettings;
+use crate::launcher_options::{LauncherSettings, split_arguments};
 
 type Flag = (
     &'static str,
@@ -51,7 +51,7 @@ impl App {
     }
 
     fn parameters_pane(&mut self, ui: &mut Ui, pane: Rect) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         let (left, top) = (pane.left() + 20.0, pane.top());
         kit::heading(
             ui,
@@ -81,7 +81,7 @@ impl App {
         }
         let end = if chosen { reset } else { browse }.left() - 8.0;
         let path = rect(left, top + 88.0, end - left, 36.0);
-        kit::fill(ui, path, kit::INPUT);
+        kit::fill(ui, path, kit::colors().input);
         let executable = self.options.environment.executable.as_deref();
         kit::text(
             ui,
@@ -96,9 +96,9 @@ impl App {
             ),
             Font::Mono.id(11.0),
             if executable.is_some() || self.scanning {
-                kit::TEXT
+                kit::colors().text
             } else {
-                kit::DANGER
+                kit::colors().danger
             },
             Align::Min,
         );
@@ -116,14 +116,14 @@ impl App {
             ui,
             pos2(note.left() - 11.0, note.center().y),
             6.0,
-            kit::ACCENT,
+            kit::colors().accent,
         );
         kit::text(
             ui,
             note,
             "Changes are saved automatically and used at the next launch.",
             Font::Regular.id(11.5),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Min,
         );
     }
@@ -156,7 +156,11 @@ impl App {
                 Rect::from_min_max(pos2(row.left() + 22.0, row.top()), row.max),
                 label,
                 Font::Medium.id(12.0),
-                if *value { kit::TEXT } else { kit::SECONDARY },
+                if *value {
+                    kit::colors().text
+                } else {
+                    kit::colors().secondary
+                },
                 Align::Min,
             );
             kit::text(
@@ -164,14 +168,14 @@ impl App {
                 row,
                 argument,
                 Font::Mono.id(10.0),
-                kit::MUTED,
+                kit::colors().muted,
                 Align::Max,
             );
         }
     }
 
     fn performance_pane(&mut self, ui: &mut Ui, pane: Rect) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         let (left, top, width) = (pane.left() + 20.0, pane.top(), pane.width() - 40.0);
         kit::heading(
             ui,
@@ -275,7 +279,7 @@ impl App {
             ui,
             rect(left, top + 500.0, 15.0, 15.0),
             "terminal",
-            kit::ACCENT,
+            kit::colors().accent,
         );
         kit::subheading(
             ui,
@@ -295,13 +299,13 @@ impl App {
             pos2(left, top + 528.0),
             pos2(left + width, (pane.bottom() - 24.0).max(top + 560.0)),
         );
-        kit::fill(ui, preview, kit::INPUT);
+        kit::fill(ui, preview, kit::colors().input);
         kit::scroll(ui, preview.shrink(12.0), "command", |ui| {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(command)
                         .font(Font::Mono.id(11.0))
-                        .color(kit::TEXT),
+                        .color(kit::colors().text),
                 )
                 .wrap()
                 .selectable(true),
@@ -316,7 +320,7 @@ fn field_label(ui: &Ui, area: Rect, value: &str) {
         area,
         value,
         Font::Medium.id(11.5),
-        kit::SECONDARY,
+        kit::colors().secondary,
         Align::Min,
     );
 }
@@ -344,30 +348,7 @@ fn choice<T: Clone + PartialEq>(
     changed
 }
 
-/// Splits on spaces, keeping `"quoted parts"` together. Nothing here reaches a
-/// shell: every argument is handed to the game separately.
-fn split_arguments(value: &str) -> Vec<String> {
-    let mut arguments = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    for character in value.chars() {
-        match character {
-            '"' => quoted = !quoted,
-            character if character.is_whitespace() && !quoted => {
-                if !current.is_empty() {
-                    arguments.push(std::mem::take(&mut current));
-                }
-            }
-            character => current.push(character),
-        }
-    }
-    if !current.is_empty() {
-        arguments.push(current);
-    }
-    arguments
-}
-
-/// Inverse of [`split_arguments`], for showing saved arguments again.
+/// Inverse of [`launcher_options::split_arguments`], for showing saved arguments again.
 pub(super) fn join_arguments(arguments: &[String]) -> String {
     arguments
         .iter()

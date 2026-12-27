@@ -218,31 +218,36 @@ impl App {
     /// Pill text for an addon: its sync state if a repository manages it.
     pub(super) fn addon_status(&self, addon: &DiscoveredAddon) -> (&'static str, Color32) {
         if addon.source_kind == SourceKind::Workshop {
-            return ("Workshop", kit::MUTED);
+            return ("Workshop", kit::colors().muted);
         }
         if !addon.is_repository {
-            return ("Local", kit::MUTED);
+            return ("Local", kit::colors().muted);
         }
         let folder = Path::new(&addon.path);
-        let plan = self
+        // Several repositories may share one folder.
+        let mut plans = self
             .repositories
             .saved
             .iter()
-            .find(|saved| {
-                saved.destination == addon.path
-                    || folder.parent() == Some(Path::new(&saved.destination))
+            .filter(|saved| folder.starts_with(&saved.destination))
+            .filter_map(|saved| self.repositories.details.get(&saved.id)?.plan.as_ref());
+        let first = plans.clone().next();
+        let plan = plans
+            .find(|plan| {
+                plan.resolved_addons
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(addon_name(addon)))
             })
-            .and_then(|saved| self.repositories.details.get(&saved.id))
-            .and_then(|detail| detail.plan.as_ref());
+            .or(first);
         match plan {
-            None => ("Not checked", kit::MUTED),
+            None => ("Not checked", kit::colors().muted),
             Some(plan)
                 if plan
                     .operations
                     .iter()
                     .any(|item| item.addon.eq_ignore_ascii_case(&addon.folder)) =>
             {
-                ("Update", kit::ACCENT)
+                ("Update", kit::colors().accent)
             }
             Some(plan)
                 if plan
@@ -250,9 +255,9 @@ impl App {
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case(addon_name(addon))) =>
             {
-                ("Synced", kit::MUTED)
+                ("Synced", kit::colors().muted)
             }
-            Some(_) => ("Not in repo", kit::MUTED),
+            Some(_) => ("Not in repo", kit::colors().muted),
         }
     }
 
@@ -527,7 +532,18 @@ impl App {
                 if name.is_empty() || name.contains(['/', '\\']) || matches!(&**name, "." | "..") {
                     continue;
                 }
-                let folder = Path::new(&saved.destination).join(name);
+                // Arma3Sync may have put it into a subfolder.
+                let destination = Path::new(&saved.destination);
+                let folder = Some(destination.join(name))
+                    .filter(|folder| folder.is_dir())
+                    .or_else(|| {
+                        let installed = self.catalog.iter().find(|addon| {
+                            addon.folder.eq_ignore_ascii_case(name)
+                                && Path::new(&addon.path).starts_with(destination)
+                        });
+                        Some(PathBuf::from(&installed?.path))
+                    })
+                    .unwrap_or_else(|| destination.join(name));
                 let canonical = folder.canonicalize().unwrap_or(folder);
                 format!("path:{}", canonical.display())
             };
@@ -566,7 +582,7 @@ impl App {
 
     pub(super) fn repositories_screen(&mut self, ui: &mut Ui, body: Rect) {
         let (top, shift) = (body.top(), body.right() - 1260.0);
-        kit::fill(ui, rect(20.0, top, 344.0, 36.0), kit::SURFACE);
+        kit::fill(ui, rect(20.0, top, 344.0, 36.0), kit::colors().surface);
         let updates = format!("Updates ({})", self.repositories.update_count());
         for (x, width, label, filter) in [
             (20.0, 126.0, "All Repositories", Filter::All),
@@ -627,7 +643,7 @@ impl App {
             .cloned()
             .collect::<Vec<_>>();
         if shown.is_empty() {
-            kit::fill(ui, list, kit::SURFACE);
+            kit::fill(ui, list, kit::colors().surface);
             if self.repositories.saved.is_empty() {
                 empty(
                     ui,
@@ -676,33 +692,46 @@ impl App {
             .iter()
             .any(|(id, _)| *id == saved.id);
         let highlight = updates.is_some();
-        kit::fill(ui, card, if highlight { kit::INPUT } else { kit::SURFACE });
+        kit::fill(
+            ui,
+            card,
+            if highlight {
+                kit::colors().input
+            } else {
+                kit::colors().surface
+            },
+        );
         if highlight {
             kit::fill(
                 ui,
                 rect(card.left(), card.top(), card.width(), 2.0),
-                kit::ACCENT,
+                kit::colors().accent,
             );
         }
         let (left, top) = (card.left() + 20.0, card.top());
         let badge = rect(left, top + 20.0, 64.0, 64.0);
-        ui.painter().rect_filled(badge, 14.0, kit::INPUT);
-        kit::icon(ui, badge.shrink(12.0), badge_icon(&saved.id), kit::TEXT);
+        ui.painter().rect_filled(badge, 14.0, kit::colors().input);
+        kit::icon(
+            ui,
+            badge.shrink(12.0),
+            badge_icon(&saved.id),
+            kit::colors().text,
+        );
         let text_width = card.width() - 176.0;
         kit::text(
             ui,
             rect(left + 80.0, top + 20.0, text_width, 22.0),
             &saved.name,
             Font::Bold.id(18.0),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         kit::text(
             ui,
             rect(left + 80.0, top + 46.0, text_width, 18.0),
-            &saved.autoconfig_url,
+            &repository_store::shown_address(&saved.autoconfig_url),
             Font::Regular.id(11.5),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Min,
         );
         let contents = detail.snapshot.as_ref().map_or_else(
@@ -727,22 +756,22 @@ impl App {
             rect(left + 80.0, top + 68.0, text_width, 16.0),
             &format!("{contents}{checked}"),
             Font::Regular.id(10.5),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
 
         let (state, color) = if working {
-            ("WORKING", kit::ACCENT)
+            ("WORKING", kit::colors().accent)
         } else if queued {
-            ("QUEUED", kit::MUTED)
+            ("QUEUED", kit::colors().muted)
         } else if detail.error.is_some() {
-            ("ERROR", kit::DANGER)
+            ("ERROR", kit::colors().danger)
         } else if highlight {
-            ("UPDATE AVAILABLE", kit::ACCENT)
+            ("UPDATE AVAILABLE", kit::colors().accent)
         } else if detail.plan.is_some() {
-            ("SYNCED", kit::MUTED)
+            ("SYNCED", kit::colors().muted)
         } else {
-            ("NOT CHECKED", kit::MUTED)
+            ("NOT CHECKED", kit::colors().muted)
         };
         let status = rect(left, top + 108.0, card.width() - 40.0, 20.0);
         kit::tracked(
@@ -761,7 +790,7 @@ impl App {
                 info,
                 error,
                 Font::Regular.id(11.5),
-                kit::DANGER,
+                kit::colors().danger,
                 Align::Max,
             );
             ui.interact(info, ui.id().with(("error", &saved.id)), Sense::hover())
@@ -782,7 +811,7 @@ impl App {
                 info,
                 &content,
                 Font::Regular.id(11.5),
-                kit::SECONDARY,
+                kit::colors().secondary,
                 Align::Max,
             );
         }
@@ -809,13 +838,13 @@ impl App {
             let title = if job.paused { "Paused".into() } else { title };
             let line = rect(area.left(), area.top(), area.width(), 20.0);
             let font = Font::Medium.id(12.0);
-            kit::text(ui, line, &title, font, kit::TEXT, Align::Min);
+            kit::text(ui, line, &title, font, kit::colors().text, Align::Min);
             let amount = match fraction {
                 Some(done) => format!("{amount}  ·  {:.0}%", done * 100.0),
                 None => amount,
             };
             let font = Font::Regular.id(11.5);
-            kit::text(ui, line, &amount, font, kit::SECONDARY, Align::Max);
+            kit::text(ui, line, &amount, font, kit::colors().secondary, Align::Max);
             let bar = rect(area.left(), area.top() + 28.0, area.width(), 6.0);
             kit::progress(ui, bar, fraction);
             return;
@@ -880,7 +909,7 @@ impl App {
                     "{} no longer has these, but Arma may still load them. If you added any yourself, keep them. Deleting can't be undone.",
                     saved.name
                 ),
-                kit::SECONDARY,
+                kit::colors().secondary,
             );
             let list = Rect::from_min_max(
                 pos2(area.left(), y + 34.0),
@@ -900,7 +929,7 @@ impl App {
                         ),
                         &file.relative_path,
                         Font::Mono.id(11.0),
-                        kit::TEXT,
+                        kit::colors().text,
                         Align::Min,
                     );
                     kit::text(
@@ -908,7 +937,7 @@ impl App {
                         kit::inset_right(row, 24.0, 80.0, 30.0),
                         &kit::bytes(file.size),
                         Font::Regular.id(11.0),
-                        kit::MUTED,
+                        kit::colors().muted,
                         Align::Max,
                     );
                 }
@@ -998,7 +1027,7 @@ impl App {
     }
 
     fn activity_pane(&mut self, ui: &mut Ui, pane: Rect) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         let (left, top, width) = (pane.left() + 20.0, pane.top(), pane.width() - 40.0);
         let header = rect(left, top, width, 44.0);
         kit::heading(ui, header, "SYNC ACTIVITY & QUEUE");
@@ -1046,7 +1075,7 @@ impl App {
                 line,
                 &label,
                 Font::Bold.id(15.0),
-                kit::ACCENT,
+                kit::colors().accent,
                 Align::Min,
             );
             let rest = item.total_bytes.saturating_sub(item.downloaded_bytes);
@@ -1056,7 +1085,7 @@ impl App {
                     line,
                     &left,
                     Font::Medium.id(11.5),
-                    kit::SECONDARY,
+                    kit::colors().secondary,
                     Align::Max,
                 );
             }
@@ -1068,7 +1097,7 @@ impl App {
             ui,
             kit::inset(line, 0.0, 22.0, 22.0),
             badge_icon(&job.repository),
-            kit::TEXT,
+            kit::colors().text,
         );
         kit::text(
             ui,
@@ -1078,7 +1107,7 @@ impl App {
             ),
             &format!("{name}  —  {title}"),
             Font::Medium.id(12.5),
-            kit::TEXT,
+            kit::colors().text,
             Align::Min,
         );
         kit::text(
@@ -1086,7 +1115,7 @@ impl App {
             line,
             &amount,
             Font::Regular.id(11.5),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Max,
         );
         kit::progress(ui, rect(left, top + 96.0, width, 6.0), fraction);
@@ -1095,7 +1124,7 @@ impl App {
             rect(left, top + 118.0, pane.width() - 260.0, 24.0),
             if job.paused { "Paused" } else { &note },
             Font::Regular.id(11.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
         let label = if job.paused { "Resume" } else { "Pause" };

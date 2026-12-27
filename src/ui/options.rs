@@ -36,7 +36,7 @@ impl App {
     }
 
     fn directories_pane(&mut self, ui: &mut Ui, pane: Rect) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         let header = rect(pane.left(), pane.top(), pane.width(), 48.0);
         kit::heading(
             ui,
@@ -157,7 +157,7 @@ impl App {
                 kit::bytes(self.total_size(self.catalog.iter().map(|addon| &addon.id)))
             ),
             Font::Regular.id(11.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
     }
@@ -177,14 +177,18 @@ impl App {
             kit::inset(row, 18.0, 24.0, 56.0),
             &format!("{:02}", index + 1),
             Font::Mono.id(10.5),
-            if selected { kit::ACCENT } else { kit::MUTED },
+            if selected {
+                kit::colors().accent
+            } else {
+                kit::colors().muted
+            },
             Align::Min,
         );
         kit::icon(
             ui,
             rect(row.left() + 48.0, row.top() + 12.0, 15.0, 15.0),
             if selected { "folder-open" } else { "folder" },
-            kit::TEXT,
+            kit::colors().text,
         );
         let width = row.width() - 250.0;
         kit::text(
@@ -193,9 +197,9 @@ impl App {
             plain_path(&source.path),
             Font::Mono.id(11.5),
             if source.enabled {
-                kit::TEXT
+                kit::colors().text
             } else {
-                kit::MUTED
+                kit::colors().muted
             },
             Align::Min,
         );
@@ -206,10 +210,10 @@ impl App {
             (_, SourceKind::Custom) => "LOCAL",
         };
         let (state, color) = match source.status {
-            SourceStatus::Ready => ("", kit::MUTED),
-            SourceStatus::Disabled => ("  ·  DISABLED", kit::MUTED),
-            SourceStatus::Missing => ("  ·  FOLDER MISSING", kit::DANGER),
-            SourceStatus::Unreadable => ("  ·  NOT READABLE", kit::DANGER),
+            SourceStatus::Ready => ("", kit::colors().muted),
+            SourceStatus::Disabled => ("  ·  DISABLED", kit::colors().muted),
+            SourceStatus::Missing => ("  ·  FOLDER MISSING", kit::colors().danger),
+            SourceStatus::Unreadable => ("  ·  NOT READABLE", kit::colors().danger),
         };
         kit::text(
             ui,
@@ -224,7 +228,7 @@ impl App {
             kit::inset_right(row, 104.0, 72.0, 56.0),
             &kit::count(source.addon_count, "mod"),
             Font::Medium.id(11.0),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Max,
         );
         let size = self.total_size(
@@ -242,7 +246,7 @@ impl App {
                 kit::bytes(size)
             },
             Font::Mono.id(11.0),
-            kit::SECONDARY,
+            kit::colors().secondary,
             Align::Max,
         );
         if response.clicked() || response.secondary_clicked() {
@@ -286,7 +290,11 @@ impl App {
             rect(left + 22.0, top + 25.0, 360.0, 20.0),
             hint,
             Font::Medium.id(12.0),
-            if editable { kit::TEXT } else { kit::SECONDARY },
+            if editable {
+                kit::colors().text
+            } else {
+                kit::colors().secondary
+            },
             Align::Min,
         );
         let has_workshop = self
@@ -304,7 +312,7 @@ impl App {
     }
 
     fn priorities_pane(&mut self, ui: &mut Ui, pane: Rect) {
-        kit::fill(ui, pane, kit::SURFACE);
+        kit::fill(ui, pane, kit::colors().surface);
         let header = rect(pane.left(), pane.top(), pane.width(), 48.0);
         kit::heading(
             ui,
@@ -411,20 +419,20 @@ impl App {
                     )
                 });
                 kit::row_background(ui, row, active, active, response.hovered());
-                let tone = |normal: Color32| if active { kit::ACCENT } else { normal };
+                let tone = |normal: Color32| if active { kit::colors().accent } else { normal };
                 kit::text(
                     ui,
                     kit::inset(row, 28.0, 34.0, 46.0),
                     &format!("{:02}", index + 1),
                     Font::Mono.id(10.5),
-                    tone(kit::SECONDARY),
+                    tone(kit::colors().secondary),
                     Align::Min,
                 );
                 kit::dot(
                     ui,
                     pos2(row.left() + 71.0, row.center().y),
                     6.0,
-                    tone(kit::TEXT),
+                    tone(kit::colors().text),
                 );
                 let missing = self.is_missing(id);
                 kit::text(
@@ -435,7 +443,11 @@ impl App {
                     ),
                     &label,
                     if active { Font::Semi } else { Font::Medium }.id(12.5),
-                    if missing { kit::DANGER } else { kit::TEXT },
+                    if missing {
+                        kit::colors().danger
+                    } else {
+                        kit::colors().text
+                    },
                     Align::Min,
                 );
                 let source = if missing {
@@ -451,14 +463,18 @@ impl App {
                     ui,
                     kit::inset_right(row, 126.0, 150.0, 20.0),
                     &source,
-                    if missing { kit::DANGER } else { kit::MUTED },
+                    if missing {
+                        kit::colors().danger
+                    } else {
+                        kit::colors().muted
+                    },
                 );
                 kit::text(
                     ui,
                     kit::inset_right(row, 20.0, 80.0, 46.0),
                     &self.size_label(id),
                     Font::Mono.id(11.0),
-                    kit::SECONDARY,
+                    kit::colors().secondary,
                     Align::Max,
                 );
             }
@@ -472,7 +488,7 @@ impl App {
             footer,
             "Higher priority addons appear earlier in -mod= launch arguments",
             Font::Regular.id(11.0),
-            kit::MUTED,
+            kit::colors().muted,
             Align::Min,
         );
         kit::text(
@@ -480,7 +496,7 @@ impl App {
             footer,
             &format!("{} in modline", self.modline.len()),
             Font::Medium.id(11.0),
-            kit::ACCENT,
+            kit::colors().accent,
             Align::Max,
         );
     }

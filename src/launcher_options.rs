@@ -286,6 +286,29 @@ pub(crate) fn arguments(settings: &LauncherSettings) -> Vec<String> {
     args
 }
 
+/// Splits on spaces, keeping `"quoted parts"` together. Nothing here reaches a
+/// shell: every argument is handed to the game separately.
+pub(crate) fn split_arguments(value: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in value.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            character if character.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    arguments.push(std::mem::take(&mut current));
+                }
+            }
+            character => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        arguments.push(current);
+    }
+    arguments
+}
+
 fn validate(settings: &LauncherSettings) -> Result<(), String> {
     if settings
         .game_directory

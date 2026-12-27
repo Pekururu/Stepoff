@@ -146,7 +146,7 @@ impl App {
                 rect(area.left() + 24.0, y - 12.0, area.width() - 48.0, 18.0),
                 "Each keeps its own groups, server, player profile and startup options.",
                 Font::Regular.id(11.5),
-                kit::MUTED,
+                kit::colors().muted,
                 Align::Min,
             );
             let list = Rect::from_min_max(
@@ -169,7 +169,7 @@ impl App {
                         line(9.0),
                         &profile.name,
                         Font::Semi.id(12.5),
-                        kit::TEXT,
+                        kit::colors().text,
                         Align::Min,
                     );
                     kit::text(
@@ -177,7 +177,7 @@ impl App {
                         line(28.0),
                         &self.profile_summary(profile),
                         Font::Regular.id(11.0),
-                        kit::MUTED,
+                        kit::colors().muted,
                         Align::Min,
                     );
                     if active {
@@ -186,7 +186,7 @@ impl App {
                             kit::inset_right(row, 104.0, 76.0, 28.0),
                             "In use",
                             Font::Medium.id(11.5),
-                            kit::ACCENT,
+                            kit::colors().accent,
                             Align::Center,
                         );
                     } else if kit::button("Use")
@@ -265,7 +265,7 @@ impl App {
                 rect(left, y, width, 18.0),
                 "Arma player profile",
                 Font::Medium.id(11.5),
-                kit::SECONDARY,
+                kit::colors().secondary,
                 Align::Min,
             );
             let current = form.player.as_deref().unwrap_or(DEFAULT_PLAYER);

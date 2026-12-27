@@ -566,6 +566,62 @@ mod reliability_tests {
     }
 
     #[test]
+    fn updates_addons_where_arma3sync_put_them() {
+        let temp = tempfile::tempdir().unwrap();
+        for file in [
+            "Core/@Test/file",
+            "Core/@Test/old/gone.pbo",
+            "Core/@Own/own.pbo",
+        ] {
+            let path = temp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"data").unwrap();
+        }
+        let nested = |addon: &str| ManifestEntry {
+            remote_path: format!("Core/{addon}/file").into(),
+            local_path: format!("{addon}/file").into(),
+            addon_name: addon.into(),
+            addon_remote_root: format!("Core/{addon}").into(),
+            ..entry("file", b"data")
+        };
+        let mut manifest = SyncManifest {
+            summary: ManifestSummary {
+                directories: 3,
+                files: 2,
+                total_bytes: 8,
+                compressed_files: 0,
+                addon_roots: 2,
+                unhashed_files: 0,
+            },
+            entries: vec![nested("@Test"), nested("@New")],
+        };
+        manifest.keep_nested_addons(temp.path());
+        assert_eq!(manifest.entries[0].local_path, Path::new("Core/@Test/file"));
+        assert_eq!(manifest.entries[1].local_path, Path::new("@New/file"));
+
+        let addons = ["@Test".to_owned(), "@New".to_owned()];
+        let plan = build_sync_plan(&manifest, &addons, temp.path(), &|_| {}).unwrap();
+        assert_eq!(plan.operations.len(), 1, "only the new addon is downloaded");
+        assert_eq!(plan.operations[0].addon, "@New");
+
+        let extra = find_extra_files(&manifest, &addons, temp.path());
+        assert_eq!(extra.len(), 1);
+        assert_eq!(remove_extra_files(temp.path(), &extra).unwrap(), 1);
+        assert!(!temp.path().join("Core/@Test/old").exists());
+        assert!(temp.path().join("Core/@Test/file").exists());
+        assert!(temp.path().join("Core/@Own/own.pbo").exists());
+
+        // Beside the nested one, Stepoff's own copy counts.
+        std::fs::create_dir(temp.path().join("@Test")).unwrap();
+        let mut manifest = SyncManifest {
+            entries: vec![nested("@Test")],
+            ..manifest
+        };
+        manifest.keep_nested_addons(temp.path());
+        assert_eq!(manifest.entries[0].local_path, Path::new("@Test/file"));
+    }
+
+    #[test]
     fn compressed_updates_leave_existing_addon_files_untouched() {
         let destination = tempfile::tempdir().unwrap();
         let root = Directory::open(destination.path()).unwrap();
@@ -790,7 +846,13 @@ mod reliability_tests {
         assert!(!temp.path().join("@Test/old").exists());
         assert!(temp.path().join("@Test/FILE").exists());
         assert!(temp.path().join("@Mine/own.pbo").exists());
-        for path in ["notes.txt", "@Test", "@Test/../keep"] {
+        for path in [
+            "notes.txt",
+            "@Test",
+            "Core/@Test",
+            "Core/x",
+            "@Test/../keep",
+        ] {
             let file = crate::model::ExtraFile {
                 relative_path: path.into(),
                 size: 0,

@@ -9,8 +9,13 @@ interface follows `stepoff.figcraft`.
 
 - `src/ui/kit.rs` holds the design tokens and components; each screen has its
   own file next to it. Everything else in `src/` is backend without UI code.
-- Settings live in `%LOCALAPPDATA%\stepoff` or `~/.config/stepoff`. The
-  first start copies Armasync's settings there and leaves the originals alone.
+- Settings live in `%LOCALAPPDATA%\stepoff` or `~/.config/stepoff`. Saved
+  passwords are plain text there.
+- **Tools > Look and Feel** changes the colours: `src/look.rs` has the palettes,
+  `kit::colors()` the shades mixed from them.
+- `src/arma3sync.rs` imports repositories, servers, addon groups and profiles
+  from Arma3Sync, both the original and the
+  [fork](https://github.com/vpzbrig21/Arma3Sync). It only reads Arma3Sync's files.
 - Repository folders keep Armasync's `.armasync` state directory, so both apps
   share its lock and file cache and cannot sync the same folder at once.
 - `STEPOFF_SHOTS=<folder> cargo test` also writes screenshots of the UI.

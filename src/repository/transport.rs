@@ -5,6 +5,9 @@ pub(super) async fn download_autoconfig(
 ) -> Result<RepositoryEndpoint, RepositoryError> {
     let parsed =
         Url::parse(source_url).map_err(|error| RepositoryError::InvalidUrl(error.to_string()))?;
+    if parsed.scheme() == "ftp" {
+        return ftp_endpoint(&parsed);
+    }
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
         return Err(RepositoryError::InsecureUrl);
     }
@@ -39,6 +42,38 @@ pub(super) async fn download_autoconfig(
     }
 
     decode_autoconfig(&bytes, source_url)
+}
+
+/// `ftp://login:password@host:port/folder` names the repository itself: there
+/// is no auto-config to ask. Imported Arma3Sync repositories use this.
+pub(super) fn ftp_endpoint(url: &Url) -> Result<RepositoryEndpoint, RepositoryError> {
+    let plain = |text: &str| {
+        percent_encoding::percent_decode_str(text)
+            .decode_utf8()
+            .map(|text| text.into_owned())
+            .map_err(|error| RepositoryError::InvalidUrl(error.to_string()))
+    };
+    let host = url
+        .host_str()
+        .ok_or_else(|| RepositoryError::InvalidUrl("no host".into()))?;
+    let login = match plain(url.username())? {
+        login if login.is_empty() => "anonymous".to_owned(),
+        login => login,
+    };
+    Ok(RepositoryEndpoint {
+        info: RepositoryInfo {
+            name: host.to_owned(),
+            protocol: "FTP".into(),
+            host: format!("{host}{}", plain(url.path().trim_end_matches('/'))?),
+            port: url.port().map(i32::from),
+            path: None,
+            anonymous: login.eq_ignore_ascii_case("anonymous"),
+            source_url: crate::repository_store::shown_address(url.as_str()),
+        },
+        servers: Vec::new(),
+        password: plain(url.password().unwrap_or_default())?,
+        login,
+    })
 }
 
 pub(super) fn make_transfer_endpoint(
@@ -219,7 +254,11 @@ fn fetch_ftp_bytes(
 pub(super) fn connect_ftp(endpoint: &TransferEndpoint) -> Result<FtpStream, RepositoryError> {
     let port = u16::try_from(endpoint.port)
         .map_err(|_| RepositoryError::Transfer("invalid FTP port".into()))?;
-    let address = (endpoint.host.as_str(), port)
+    let (host, folder) = endpoint
+        .host
+        .split_once('/')
+        .unwrap_or((&endpoint.host, ""));
+    let address = (host, port)
         .to_socket_addrs()
         .map_err(|error| RepositoryError::Transfer(error.to_string()))?
         .next()
@@ -247,6 +286,10 @@ pub(super) fn connect_ftp(endpoint: &TransferEndpoint) -> Result<FtpStream, Repo
         .map_err(|error| RepositoryError::Transfer(error.to_string()))?;
     ftp.transfer_type(FileType::Binary)
         .map_err(|error| RepositoryError::Transfer(error.to_string()))?;
+    if !folder.is_empty() {
+        ftp.cwd(format!("/{folder}"))
+            .map_err(|error| RepositoryError::Transfer(error.to_string()))?;
+    }
     Ok(ftp)
 }
 
@@ -1242,5 +1285,23 @@ mod ftp_tests {
         assert!(fetch_ftp_bytes(&mut ftp, ".a3s/sync", 4).is_err());
         drop(ftp);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn reads_server_and_login_from_an_ftp_address() {
+        let url = Url::parse("ftp://unit%20user:p%40ss%3Aw@example.test:2121/a%20b/mods/").unwrap();
+        let endpoint = ftp_endpoint(&url).unwrap();
+        assert_eq!(endpoint.info.host, "example.test/a b/mods");
+        assert_eq!(endpoint.info.port, Some(2121));
+        assert_eq!(
+            (&*endpoint.login, &*endpoint.password),
+            ("unit user", "p@ss:w")
+        );
+        assert!(!endpoint.info.source_url.contains("unit"));
+        let plain = ftp_endpoint(&Url::parse("ftp://example.test").unwrap()).unwrap();
+        assert_eq!(
+            (&*plain.info.host, &*plain.login),
+            ("example.test", "anonymous")
+        );
     }
 }

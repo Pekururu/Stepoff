@@ -1,5 +1,5 @@
 //! Repository orchestration and shared job state.
-mod decoding;
+pub(crate) mod decoding;
 mod installation;
 mod planning;
 #[cfg(test)]
@@ -50,7 +50,7 @@ const REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(12
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepositoryError {
-    #[error("the auto-config URL must use HTTPS or HTTP")]
+    #[error("the repository address must use HTTPS, HTTP or FTP")]
     InsecureUrl,
     #[error("invalid auto-config URL: {0}")]
     InvalidUrl(String),
@@ -215,6 +215,48 @@ struct ManifestEntry {
     compressed: bool,
 }
 
+impl SyncManifest {
+    /// Arma3Sync installs addons in the subfolders their repository has them in,
+    /// Stepoff puts them all side by side. Addons that Arma3Sync installed are
+    /// updated where they are instead of being downloaded a second time.
+    fn keep_nested_addons(&mut self, destination: &Path) {
+        let mut nested = std::collections::HashMap::new();
+        for entry in &mut self.entries {
+            let keep = *nested
+                .entry(entry.addon_remote_root.clone())
+                .or_insert_with(|| {
+                    !destination.join(&entry.addon_name).is_dir()
+                        && destination.join(&entry.addon_remote_root).is_dir()
+                });
+            if keep {
+                entry.local_path = entry.remote_path.clone();
+            }
+        }
+    }
+}
+
+impl ManifestEntry {
+    /// The addon's own folder below the destination.
+    fn local_root(&self) -> &Path {
+        if self.local_path == self.remote_path {
+            &self.addon_remote_root
+        } else {
+            Path::new(&self.addon_name)
+        }
+    }
+}
+
+/// Whether `path` is below an addon folder, and not that folder itself.
+fn inside_addon(path: &Path) -> bool {
+    path.components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+        && path.parent().is_some_and(|parent| {
+            parent
+                .components()
+                .any(|part| part.as_os_str().to_string_lossy().starts_with('@'))
+        })
+}
+
 pub async fn inspect(source_url: &str) -> Result<RepositorySnapshot, RepositoryError> {
     let endpoint = download_autoconfig(source_url).await?;
     let transfer = make_transfer_endpoint(&endpoint)?;
@@ -256,7 +298,8 @@ pub async fn plan_sync<F: Fn(CheckProgress) + Send + 'static>(
         let root = Directory::open(&destination).map_err(local_error)?;
         let _lock = root.lock().map_err(local_error)?;
         control.checkpoint()?;
-        let (manifest, _) = fetch_repository_metadata(&transfer)?;
+        let (mut manifest, _) = fetch_repository_metadata(&transfer)?;
+        manifest.keep_nested_addons(&destination);
         let mut plan = build_sync_plan_controlled(
             &manifest,
             &selected_addons,
@@ -312,7 +355,8 @@ where
         let _lock = root.lock().map_err(local_error)?;
         recover_install(&root, &control)?;
         control.checkpoint()?;
-        let (manifest, _) = fetch_repository_metadata(&transfer)?;
+        let (mut manifest, _) = fetch_repository_metadata(&transfer)?;
+        manifest.keep_nested_addons(&destination);
         let plan = build_sync_plan_controlled(
             &manifest,
             &selected_addons,
@@ -351,7 +395,7 @@ pub fn remove_extra_files(
     let _lock = root.lock().map_err(local_error)?;
     for file in files {
         let path = Path::new(&file.relative_path);
-        if !file.relative_path.starts_with('@') || path.components().count() < 2 {
+        if !inside_addon(path) {
             return Err(RepositoryError::UnsafePath(file.relative_path.clone()));
         }
         match root.remove(path) {
@@ -367,7 +411,7 @@ pub fn remove_extra_files(
         let _ = path
             .ancestors()
             .skip(1)
-            .take_while(|folder| folder.components().count() > 1)
+            .take_while(|folder| inside_addon(folder))
             .try_for_each(|folder| std::fs::remove_dir(destination.join(folder)));
     }
     Ok(files.len())

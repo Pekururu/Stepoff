@@ -23,6 +23,19 @@ struct RepositoryConfig {
     repositories: Vec<SavedRepository>,
 }
 
+/// An address without the login and password it may carry, for the screen.
+pub fn shown_address(address: &str) -> String {
+    let Ok(mut url) = url::Url::parse(address) else {
+        return address.to_owned();
+    };
+    if url.username().is_empty() && url.password().is_none() {
+        return address.to_owned();
+    }
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.into()
+}
+
 pub fn list() -> Result<Vec<SavedRepository>, String> {
     Ok(load()?.repositories)
 }
