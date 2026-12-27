@@ -44,8 +44,16 @@ enum Sort {
     Size,
 }
 
-/// Dragged from the addon list onto a group: one addon, or a folder of them.
-struct DraggedAddons(Vec<String>);
+/// Dragged onto a group: one addon, or a folder of them.
+#[derive(Clone)]
+struct DraggedAddons {
+    ids: Vec<String>,
+    /// The group they are dragged out of, if not from the addon list.
+    from: Option<String>,
+}
+
+/// An addon group dragged to another place among the groups.
+struct DraggedGroup(String);
 
 /// A row of Available Addons: an addon on disk or a DLC.
 struct Entry {
@@ -84,7 +92,10 @@ enum GroupAction {
     RemoveAddon(String, String),
     Rename(String),
     Delete(String),
-    Add(String, Vec<String>),
+    /// Adds addons before the one at the index, or at the end.
+    Add(String, DraggedAddons, Option<usize>),
+    /// Moves the group at the first index to the second.
+    Move(usize, usize),
 }
 
 /// Both screen-filling panes: same width, 16px apart.
@@ -478,7 +489,8 @@ impl App {
             egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, name)
         });
         if !ids.is_empty() {
-            drag_row(ui, &response, name, DraggedAddons(ids.to_vec()));
+            let ids = ids.to_vec();
+            drag_row(ui, &response, name, DraggedAddons { ids, from: None });
         }
         if response.clicked() {
             toggle(&mut self.addons.open_sources, key);
@@ -500,7 +512,7 @@ impl App {
                     .add_enabled(!present, egui::Button::new(&group.name))
                     .clicked()
                 {
-                    self.add_to_group(&group.id, addons);
+                    self.add_to_group(&group.id, addons, None);
                 }
             }
         });
@@ -566,7 +578,13 @@ impl App {
         // A DLC that is not installed would only stop the game from starting.
         let usable = !self.is_missing(&addon.id);
         if usable {
-            drag_row(ui, &response, &addon.name, DraggedAddons(ids.to_vec()));
+            let ids = ids.to_vec();
+            drag_row(
+                ui,
+                &response,
+                &addon.name,
+                DraggedAddons { ids, from: None },
+            );
         }
         if response.clicked() || response.secondary_clicked() {
             self.addons.selected = Some(addon.id.clone());
@@ -767,8 +785,17 @@ impl App {
             );
         }
         kit::scroll(ui, list, "groups", |ui| {
+            // Where each group starts, and where the last one ends.
+            let mut edges = vec![ui.cursor().top()];
             for group in &groups {
                 self.group_row(ui, group, &mut action);
+                edges.push(ui.cursor().top());
+            }
+            if egui::DragAndDrop::has_payload_of_type::<DraggedAddons>(ui.ctx()) {
+                drag_scroll(ui, list);
+            }
+            if let Some((from, to)) = self.group_drop(ui, list, &edges) {
+                action = Some(GroupAction::Move(from, to));
             }
         });
         if let Some(action) = action {
@@ -812,17 +839,47 @@ impl App {
         );
     }
 
+    /// Shows where a dragged group would land between the `edges` of the groups,
+    /// and returns the move once it is dropped.
+    fn group_drop(&self, ui: &Ui, list: Rect, edges: &[f32]) -> Option<(usize, usize)> {
+        let dragged = egui::DragAndDrop::payload::<DraggedGroup>(ui.ctx())?;
+        let pointer = drag_scroll(ui, list)?;
+        let from = self.groups.iter().position(|item| item.id == dragged.0)?;
+        let distance = |gap: usize| (edges[gap] - pointer.y).abs();
+        let gap = (0..edges.len()).min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
+        let to = if gap > from { gap - 1 } else { gap };
+        if to == from {
+            return None;
+        }
+        let y = (edges[gap] - 2.0).max(list.top());
+        kit::fill(
+            ui,
+            rect(list.left(), y, list.width(), 2.0),
+            kit::colors().accent,
+        );
+        ui.input(|input| input.pointer.any_released())
+            .then_some((from, to))
+    }
+
     fn group_row(&self, ui: &mut Ui, group: &AddonGroup, action: &mut Option<GroupAction>) {
         let open = self.addons.open_groups.contains(&group.id);
         let active = self.selection.is_active(group);
         let (ticked, total) = (self.selection.enabled_count(group), group.addon_ids.len());
         let partial = active && ticked < total;
-        let (row, response) = kit::row(ui, 39.0, Sense::click());
+        let (row, response) = kit::row(ui, 39.0, Sense::click_and_drag());
+        drag_row(ui, &response, &group.name, DraggedGroup(group.id.clone()));
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, &group.name)
         });
-        let dropping = response.dnd_hover_payload::<DraggedAddons>().is_some();
-        kit::row_background(ui, row, active || dropping, active, response.hovered());
+        let released = ui.input(|input| input.pointer.any_released());
+        let dragged = response.dnd_hover_payload::<DraggedAddons>();
+        kit::row_background(
+            ui,
+            row,
+            active || dragged.is_some(),
+            active,
+            response.hovered(),
+        );
         folder_glyphs(ui, row, 14.0, 57.0, open);
         let tick = kit::inset(row, 34.0, 15.0, 15.0);
         if kit::checkbox(
@@ -874,8 +931,8 @@ impl App {
             },
             Align::Max,
         );
-        if let Some(addon) = response.dnd_release_payload::<DraggedAddons>() {
-            *action = Some(GroupAction::Add(group.id.clone(), addon.0.clone()));
+        if let Some(addons) = dragged.filter(|_| released) {
+            *action = Some(GroupAction::Add(group.id.clone(), (*addons).clone(), None));
         } else if response.clicked() {
             *action = Some(GroupAction::Expand(group.id.clone()));
         }
@@ -890,8 +947,17 @@ impl App {
         if !open {
             return;
         }
-        for id in &group.addon_ids {
-            let (row, response) = kit::row(ui, 37.0, Sense::click());
+        for (index, id) in group.addon_ids.iter().enumerate() {
+            let (row, response) = kit::row(ui, 37.0, Sense::click_and_drag());
+            drag_row(
+                ui,
+                &response,
+                &self.addon_label(id),
+                DraggedAddons {
+                    ids: vec![id.clone()],
+                    from: Some(group.id.clone()),
+                },
+            );
             if ui.is_rect_visible(row) {
                 kit::row_background(ui, row, false, false, response.hovered());
                 if active {
@@ -962,6 +1028,27 @@ impl App {
                     Align::Max,
                 );
             }
+            // Above or below this addon, whichever is closer to the pointer.
+            if let Some(addons) = response.dnd_hover_payload::<DraggedAddons>()
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                let below = pointer.y > row.center().y;
+                let y = if below { row.bottom() } else { row.top() };
+                let left = row.left() + 58.0;
+                kit::fill(
+                    ui,
+                    rect(left, y - 2.0, row.right() - left, 2.0),
+                    kit::colors().accent,
+                );
+                if released {
+                    let at = index + usize::from(below);
+                    *action = Some(GroupAction::Add(
+                        group.id.clone(),
+                        (*addons).clone(),
+                        Some(at),
+                    ));
+                }
+            }
             response.context_menu(|ui| {
                 if ui.button("Remove from group").clicked() {
                     *action = Some(GroupAction::RemoveAddon(group.id.clone(), id.clone()));
@@ -985,7 +1072,16 @@ impl App {
                 self.save_selection(selection);
             }
             GroupAction::Expand(group) => toggle(&mut self.addons.open_groups, &group),
-            GroupAction::Add(group, addon) => self.add_to_group(&group, &addon),
+            GroupAction::Add(group, addons, at) => match addons.from {
+                Some(from) if from != group => self.move_to_group(&from, &group, &addons.ids, at),
+                _ => self.add_to_group(&group, &addons.ids, at),
+            },
+            GroupAction::Move(from, to) => {
+                let mut groups = self.groups.clone();
+                let group = groups.remove(from);
+                groups.insert(to, group);
+                self.save_groups(groups);
+            }
             GroupAction::RemoveAddon(group, addon) => {
                 let mut groups = self.groups.clone();
                 if let Some(group) = groups.iter_mut().find(|item| item.id == group) {
@@ -1006,11 +1102,18 @@ impl App {
         }
     }
 
-    fn add_to_group(&mut self, group: &str, addons: &[String]) {
+    /// Adds `addons` before the one at `at`, moving those already in the group.
+    /// Without `at`, those not in the group yet go to its end.
+    fn add_to_group(&mut self, group: &str, addons: &[String], at: Option<usize>) {
         let mut groups = self.groups.clone();
         let Some(target) = groups.iter_mut().find(|item| item.id == group) else {
             return;
         };
+        if let Some(at) = at {
+            place(&mut target.addon_ids, addons, at);
+            self.save_groups(groups);
+            return;
+        }
         let mut new = addons.to_vec();
         new.retain(|id| !target.addon_ids.contains(id));
         if new.is_empty() {
@@ -1025,6 +1128,30 @@ impl App {
         target.addon_ids.extend(new);
         self.addons.open_groups.insert(group.to_owned());
         self.save_groups(groups);
+    }
+
+    /// Moves addons to another group, before the one at `at` or to the end. They
+    /// stay ticked or unticked, in every launcher profile.
+    fn move_to_group(&mut self, from: &str, to: &str, addons: &[String], at: Option<usize>) {
+        let mut groups = self.groups.clone();
+        for group in &mut groups {
+            if group.id == from {
+                group.addon_ids.retain(|id| !addons.contains(id));
+            } else if group.id == to {
+                let at = at.unwrap_or(group.addon_ids.len());
+                place(&mut group.addon_ids, addons, at);
+            }
+        }
+        let mut profiles = self.current_profiles();
+        for profile in &mut profiles.profiles {
+            profile.selection.change_group(from, to, addons);
+        }
+        let mut selection = self.selection.clone();
+        selection.change_group(from, to, addons);
+        self.addons.open_groups.insert(to.to_owned());
+        self.save_groups(groups);
+        self.save_profiles(profiles);
+        self.save_selection(selection);
     }
 
     pub(super) fn source_name(&self, id: &str) -> String {
@@ -1059,6 +1186,14 @@ pub(super) fn folder_keys(addon: &DiscoveredAddon) -> Vec<String> {
         .collect()
 }
 
+/// Puts `addons` in `list` before the one at `at`, also those already in it.
+fn place(list: &mut Vec<String>, addons: &[String], at: usize) {
+    let mut rest = list.split_off(at);
+    list.retain(|id| !addons.contains(id));
+    rest.retain(|id| !addons.contains(id));
+    list.extend(addons.iter().cloned().chain(rest));
+}
+
 /// Lets a row be dragged, with `name` at the pointer.
 pub(super) fn drag_row<T: Send + Sync + 'static>(
     ui: &Ui,
@@ -1081,6 +1216,24 @@ pub(super) fn drag_row<T: Send + Sync + 'static>(
             kit::colors().accent,
         );
     }
+}
+
+/// The pointer while something is dragged over `list`. Near an edge, the list
+/// goes on to the rows beyond it.
+pub(super) fn drag_scroll(ui: &Ui, list: Rect) -> Option<egui::Pos2> {
+    const EDGE: f32 = 23.0;
+    let pointer = ui.ctx().pointer_interact_pos()?;
+    if !list.contains(pointer) {
+        return None;
+    }
+    let beyond =
+        (list.top() + EDGE - pointer.y).max(0.0) - (pointer.y - list.bottom() + EDGE).max(0.0);
+    if beyond != 0.0 {
+        let step = beyond * 20.0 * ui.input(|input| input.stable_dt.min(0.1));
+        ui.scroll_with_delta(egui::vec2(0.0, step));
+        ui.ctx().request_repaint();
+    }
+    Some(pointer)
 }
 
 pub(super) fn toggle(set: &mut HashSet<String>, id: &str) {
