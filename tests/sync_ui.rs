@@ -29,6 +29,7 @@ fn serve(handle: impl Fn(TcpStream) + Clone + Send + 'static) -> u16 {
 fn file(path: &str) -> Option<&'static [u8]> {
     Some(match path.trim_start_matches('/') {
         ".a3s/sync" => include_bytes!("fixtures/sync.gz"),
+        ".a3s/serverinfo" => include_bytes!("fixtures/serverinfo.gz"),
         ".a3s/events" => include_bytes!("fixtures/events.gz"),
         "collection/@Alpha/addons/example.pbo" => b"fixture data",
         "@Bravo/file.pbo" => b"bravo",
@@ -189,6 +190,14 @@ fn repository_is_added_checked_and_downloaded() {
     assert_eq!(unit.addon_ids[2], "dlc:gm");
     click(&mut harness, "Repositories");
 
+    // Something the unit removed from its mod long ago, and a file of the
+    // player in a folder where the unit allows that.
+    fs::create_dir_all(target.join("@Bravo")).unwrap();
+    fs::write(target.join("@Bravo/old.pbo"), "old").unwrap();
+    let own = target.join("collection/@Alpha/addons/own.pbo");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, "own").unwrap();
+
     GONE.store(true, Ordering::SeqCst);
     click(&mut harness, download);
     let outdated = "Synthetic repository: the file list is out of date; \
@@ -197,10 +206,8 @@ fn repository_is_added_checked_and_downloaded() {
     shot(&mut harness, "repository-outdated");
     GONE.store(false, Ordering::SeqCst);
     wait_for(&mut harness, download);
-
-    // Something the unit removed from its mod long ago.
-    fs::create_dir_all(target.join("@Bravo")).unwrap();
-    fs::write(target.join("@Bravo/old.pbo"), "old").unwrap();
+    let old = target.join("@Bravo/old.pbo");
+    assert!(old.exists(), "a failed update must not delete anything");
     click(&mut harness, download);
     wait_for(&mut harness, "Download speed");
     for _ in 0..4 {
@@ -217,11 +224,19 @@ fn repository_is_added_checked_and_downloaded() {
     );
 
     assert!(DROPPED.load(Ordering::SeqCst), "the retry was not tested");
+    assert!(!old.exists(), "the update deletes leftover files");
+    assert!(harness.query_by_label("Leftover Files (1)").is_none());
+
+    // Without anything to download, they can be deleted by hand.
+    fs::write(&old, "old").unwrap();
+    click(&mut harness, "Check for Updates");
+    wait_for(&mut harness, "Leftover Files (1)");
     click(&mut harness, "Leftover Files (1)");
     shot(&mut harness, "repository-leftovers");
     click(&mut harness, "Delete All");
     wait_for(&mut harness, "Check for Updates");
-    assert!(!target.join("@Bravo/old.pbo").exists());
+    assert!(!old.exists());
+    assert_eq!(fs::read(&own).unwrap(), b"own");
     assert!(target.join("@Bravo/file.pbo").exists());
     assert!(harness.query_by_label("Leftover Files (1)").is_none());
 

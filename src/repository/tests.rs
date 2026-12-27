@@ -188,6 +188,7 @@ mod sync_control_tests {
             })
             .collect();
         SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 1,
                 files: entries.len(),
@@ -272,6 +273,7 @@ mod sync_control_tests {
             entry_of("empty.pbo", 0, None),
         ];
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: crate::model::ManifestSummary {
                 directories: 1,
                 files: entries.len(),
@@ -324,6 +326,7 @@ mod sync_control_tests {
         // the memo is what decides — which is only true if it was consulted.
         write_cache(&scratch, "@Addon/match.pbo", &"b".repeat(40));
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: crate::model::ManifestSummary {
                 directories: 1,
                 files: 1,
@@ -361,6 +364,7 @@ mod sync_control_tests {
             .unwrap();
 
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: crate::model::ManifestSummary {
                 directories: 1,
                 files: 1,
@@ -585,6 +589,7 @@ mod reliability_tests {
             ..entry("file", b"data")
         };
         let mut manifest = SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 3,
                 files: 2,
@@ -614,6 +619,7 @@ mod reliability_tests {
         // Beside the nested one, a copy right in the folder counts.
         std::fs::create_dir(temp.path().join("@Test")).unwrap();
         let mut manifest = SyncManifest {
+            kept_folders: None,
             entries: vec![nested("@Test")],
             ..manifest
         };
@@ -632,6 +638,7 @@ mod reliability_tests {
         compressed.compressed = true;
         compressed.compressed_size = 27;
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 1,
                 files: 1,
@@ -677,6 +684,7 @@ mod reliability_tests {
         let root = Directory::open(temp.path()).unwrap();
         root.write_atomic(Path::new("@Test/file"), b"good").unwrap();
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 1,
                 files: 1,
@@ -722,6 +730,7 @@ mod reliability_tests {
         ));
         let root = Directory::open(temp.path()).unwrap();
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 1,
                 files: 1,
@@ -838,6 +847,16 @@ mod reliability_tests {
     }
 
     #[test]
+    fn reads_the_folders_players_may_add_files_to() {
+        let mut kept =
+            decode_kept_folders(include_bytes!("../../tests/fixtures/serverinfo.gz")).unwrap();
+        kept.sort();
+        assert_eq!(kept, ["@keep", "collection/@alpha/addons"]);
+        let other = include_bytes!("../../tests/fixtures/events.gz");
+        assert!(decode_kept_folders(other).is_err());
+    }
+
+    #[test]
     fn extra_files_are_found_and_removed_without_touching_others() {
         let temp = tempfile::tempdir().unwrap();
         let write = |path: &str| {
@@ -849,6 +868,7 @@ mod reliability_tests {
             write(path);
         }
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 1,
                 files: 1,
@@ -861,6 +881,13 @@ mod reliability_tests {
         };
         let addons = ["@Test".to_owned(), "@Mine".to_owned()];
         assert!(find_extra_files(&manifest, &addons[1..], temp.path()).is_empty());
+        write("@Test/file2.pbo.part");
+        let mut manifest = manifest;
+        for (kept, found) in [("@test/old", 0), ("@test/other", 1), ("@mine", 1)] {
+            manifest.kept_folders = Some(vec![kept.into()]);
+            let extra = find_extra_files(&manifest, &addons, temp.path());
+            assert_eq!(extra.len(), found, "{kept}");
+        }
         let extra = find_extra_files(&manifest, &addons, temp.path());
         assert_eq!(extra.len(), 1);
         assert_eq!(
@@ -893,6 +920,7 @@ mod reliability_tests {
         let item = entry("file", b"data");
         root.write_atomic(&staging_path(&item), b"data").unwrap();
         let manifest = SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 1,
                 files: 1,

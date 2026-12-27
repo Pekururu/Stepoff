@@ -36,7 +36,7 @@ Then tick an addon group, pick a server at the bottom and press **Start Game**.
 
 ## Features
 
-- **Repositories** check for updates and download only the files that changed. You can pause a download, choose a folder for each repository and delete files your unit no longer uses.
+- **Repositories** check for updates and download only the files that changed. An update also deletes files your unit removed from its mods. You can pause a download and choose a folder for each repository.
 - **Addons** shows your mods in their folders. Drag a mod or a whole folder onto a group, and tick the groups you want to load.
 - **Modsets** turns the modsets your unit publishes into addon groups. **Import HTML** and **Export HTML** share presets with the official Arma 3 Launcher.
 - **Addon Options** sets which folders are searched and the order in which mods load. Drag to reorder.

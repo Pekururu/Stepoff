@@ -110,6 +110,8 @@ pub enum SyncAction {
 #[serde(rename_all = "camelCase")]
 pub struct SyncResult {
     pub installed_files: usize,
+    /// Files the repository no longer has.
+    pub deleted_files: usize,
     pub downloaded_bytes: u64,
     pub destination: String,
 }

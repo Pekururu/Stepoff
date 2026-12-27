@@ -213,6 +213,8 @@ pub(super) fn fetch_https_bytes(
     Ok(bytes)
 }
 
+const SERVER_INFO: &str = ".a3s/serverinfo";
+
 pub(super) fn fetch_repository_metadata(
     endpoint: &TransferEndpoint,
 ) -> Result<(SyncManifest, Vec<PublishedModset>), RepositoryError> {
@@ -221,20 +223,20 @@ pub(super) fn fetch_repository_metadata(
         let manifest_bytes = fetch_https_bytes(&client, endpoint, ".a3s/sync", MAX_MANIFEST_SIZE)?;
         let events_bytes =
             fetch_https_bytes(&client, endpoint, ".a3s/events", MAX_AUTOCONFIG_SIZE)?;
-        return Ok((
-            decode_manifest(&manifest_bytes)?,
-            decode_events(&events_bytes)?,
-        ));
+        let info = fetch_https_bytes(&client, endpoint, SERVER_INFO, MAX_AUTOCONFIG_SIZE);
+        let mut manifest = decode_manifest(&manifest_bytes)?;
+        manifest.kept_folders = info.and_then(|bytes| decode_kept_folders(&bytes)).ok();
+        return Ok((manifest, decode_events(&events_bytes)?));
     }
 
     let mut ftp = connect_ftp(endpoint)?;
     let manifest_bytes = fetch_ftp_bytes(&mut ftp, ".a3s/sync", MAX_MANIFEST_SIZE)?;
     let events_bytes = fetch_ftp_bytes(&mut ftp, ".a3s/events", MAX_AUTOCONFIG_SIZE)?;
+    let info = fetch_ftp_bytes(&mut ftp, SERVER_INFO, MAX_AUTOCONFIG_SIZE);
     let _ = ftp.quit();
-    Ok((
-        decode_manifest(&manifest_bytes)?,
-        decode_events(&events_bytes)?,
-    ))
+    let mut manifest = decode_manifest(&manifest_bytes)?;
+    manifest.kept_folders = info.and_then(|bytes| decode_kept_folders(&bytes)).ok();
+    Ok((manifest, decode_events(&events_bytes)?))
 }
 
 fn fetch_ftp_bytes(
@@ -1164,6 +1166,7 @@ mod ftp_tests {
             compressed: false,
         };
         let mut manifest = SyncManifest {
+            kept_folders: None,
             summary: ManifestSummary {
                 directories: 5,
                 files: 2,
@@ -1215,6 +1218,7 @@ mod ftp_tests {
         let (endpoint, ftp) = fixture_server(4, move |path| match path {
             ".a3s/sync" => include_bytes!("../../tests/fixtures/sync.gz").to_vec(),
             ".a3s/events" => include_bytes!("../../tests/fixtures/events.gz").to_vec(),
+            ".a3s/serverinfo" => b"unreadable".to_vec(),
             "@Bravo/file.pbo" => {
                 counter.fetch_add(1, Ordering::Relaxed);
                 b"bravo".to_vec()
@@ -1289,6 +1293,10 @@ mod ftp_tests {
         assert_eq!(downloads.load(Ordering::Relaxed), 0);
         assert!(!path.join("@Bravo").exists());
 
+        // Which files the repository protects is unknown, so none is deleted.
+        let old = path.join("@Bravo/old.pbo");
+        std::fs::create_dir(path.join("@Bravo")).unwrap();
+        std::fs::write(&old, b"old").unwrap();
         let result = execute_sync(
             &url,
             selected.clone(),
@@ -1298,7 +1306,8 @@ mod ftp_tests {
         )
         .await
         .unwrap();
-        assert_eq!(result.installed_files, 1);
+        assert_eq!((result.installed_files, result.deleted_files), (1, 0));
+        assert!(old.exists());
         assert_eq!(
             std::fs::read(path.join("@Bravo/file.pbo")).unwrap(),
             b"bravo"
@@ -1317,6 +1326,7 @@ mod ftp_tests {
         .await
         .unwrap();
         assert!(plan.operations.is_empty());
+        assert_eq!(plan.extra_files.len(), 1);
         http.join().unwrap();
         ftp.join().unwrap();
     }

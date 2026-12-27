@@ -584,11 +584,16 @@ impl App {
                 self.finish_job(&id);
                 match result {
                     Ok(result) => {
-                        self.report(Ok(format!(
+                        let mut done = format!(
                             "{} installed, {} downloaded",
                             kit::count(result.installed_files, "file"),
                             kit::bytes(result.downloaded_bytes)
-                        )));
+                        );
+                        if result.deleted_files > 0 {
+                            let files = kit::count(result.deleted_files, "leftover file");
+                            done += &format!(", {files} deleted");
+                        }
+                        self.report(Ok(done));
                     }
                     Err(error) => {
                         self.repositories
@@ -1044,7 +1049,7 @@ impl App {
                 ui,
                 rect(area.left() + 24.0, y - 10.0, area.width() - 48.0, 34.0),
                 &format!(
-                    "{} no longer has these, but Arma may still load them. If you added any yourself, keep them. Deleting can't be undone.",
+                    "{} does not have these. Updates normally delete them, so first move any you added yourself to another folder. Deleting can't be undone.",
                     saved.name
                 ),
                 kit::colors().secondary,

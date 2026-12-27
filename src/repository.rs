@@ -206,6 +206,9 @@ struct RepositoryEndpoint {
 struct SyncManifest {
     summary: ManifestSummary,
     entries: Vec<ManifestEntry>,
+    /// Lowercase repository folders in which players may keep files of their
+    /// own. `None` if the repository's list could not be read.
+    kept_folders: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -387,7 +390,7 @@ where
             )));
         }
         control.checkpoint()?;
-        download_and_install(
+        let mut result = download_and_install(
             &transfer,
             &manifest,
             &plan,
@@ -395,7 +398,13 @@ where
             &root,
             &control,
             &on_progress,
-        )
+        )?;
+        // Without the list of protected folders, the user has to decide.
+        if manifest.kept_folders.is_some() {
+            let files = find_extra_files(&manifest, &plan.resolved_addons, &destination);
+            result.deleted_files = remove_files(&root, &destination, &files)?;
+        }
+        Ok(result)
     })
     .await
     .map_err(|error| RepositoryError::Sync(error.to_string()))?
@@ -408,6 +417,14 @@ pub fn remove_extra_files(
 ) -> Result<usize, RepositoryError> {
     let root = Directory::open(destination).map_err(local_error)?;
     let _lock = root.lock().map_err(local_error)?;
+    remove_files(&root, destination, files)
+}
+
+fn remove_files(
+    root: &Directory,
+    destination: &Path,
+    files: &[ExtraFile],
+) -> Result<usize, RepositoryError> {
     for file in files {
         let path = Path::new(&file.relative_path);
         if !inside_addon(path) {

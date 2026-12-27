@@ -59,7 +59,8 @@ pub(super) fn build_addon_catalog(entries: &[ManifestEntry]) -> Vec<AddonCatalog
 }
 
 /// Local files inside the checked addon folders that the repository no longer
-/// has. Folders the repository does not know are the user's own and are skipped.
+/// has. Folders the repository does not know are the user's own and are skipped,
+/// and so are those it lets players keep files in.
 pub(super) fn find_extra_files(
     manifest: &SyncManifest,
     addons: &[String],
@@ -80,9 +81,30 @@ pub(super) fn find_extra_files(
                 .iter()
                 .any(|addon| addon.eq_ignore_ascii_case(&entry.addon_name))
         })
-        .map(ManifestEntry::local_root)
+        .map(|entry| (entry.local_root(), entry.addon_remote_root.as_path()))
         .collect::<std::collections::BTreeSet<_>>();
+    // Compares the start of the path, as Arma3Sync does.
+    let kept = |path: &Path| {
+        path.parent().is_some_and(|folder| {
+            folders.iter().any(|(local, remote)| {
+                folder.strip_prefix(local).is_ok_and(|inner| {
+                    let folder = plain(&remote.join(inner));
+                    let folder = folder.trim_end_matches('/');
+                    manifest
+                        .kept_folders
+                        .iter()
+                        .flatten()
+                        .any(|kept| folder.starts_with(kept.as_str()))
+                })
+            })
+        })
+    };
+    // Unfinished downloads and archives of Arma3Sync, which it leaves alone too.
+    let temporary = |path: &str| path.contains(".part") || path.contains(".pbo.zip");
     folders
+        .iter()
+        .map(|(local, _)| local)
+        .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .flat_map(|folder| {
             walkdir::WalkDir::new(destination.join(folder))
@@ -93,7 +115,11 @@ pub(super) fn find_extra_files(
         .filter(|entry| entry.file_type().is_file())
         .filter_map(|entry| {
             let path = entry.path().strip_prefix(destination).ok()?;
-            (!known.contains(&plain(path))).then_some(ExtraFile {
+            let extra = super::inside_addon(path)
+                && !known.contains(&plain(path))
+                && !temporary(&plain(Path::new(path.file_name()?)))
+                && !kept(path);
+            extra.then_some(ExtraFile {
                 relative_path: path.to_str()?.to_owned(),
                 size: entry.metadata().ok()?.len(),
             })
