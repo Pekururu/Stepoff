@@ -27,7 +27,7 @@ fn a_new_installation_connects_the_workshop() {
     let found = sources::list().unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].kind, SourceKind::Workshop);
-    app.get_by_label("Add a repository");
+    common::wait_for(&mut app, "Add a repository");
     shot(&mut app, "workshop-first-start");
     click(&mut app, "Use Steam Workshop mods");
     assert!(app.query_by_label("Skip").is_none(), "nothing left to do");

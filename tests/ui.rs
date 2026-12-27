@@ -159,6 +159,89 @@ fn loads_settings_and_edits_them() {
     assert_eq!(groups[2].name, "Test 2");
     assert_eq!(groups[2].addon_ids, [ids[1].clone()]);
 
+    // Dropped between the addons of an open group, one lands there, also when it
+    // was in the group already. Test is open since an addon was dragged onto it.
+    let addons = |group: usize| addon_groups::list().unwrap()[group].addon_ids.clone();
+    let before = addon_groups::list().unwrap();
+    let ticks = launch_selection::load().unwrap();
+    let center = |harness: &egui_kittest::Harness<stepoff::ui::App>, label: &str| {
+        harness.get_by_label(label).rect().center()
+    };
+    for (addon, target, offset, order) in [
+        ("@CBA_A3", "@CUP_Units in Test", -8.0, vec![2, 0, 3]),
+        ("@CUP_Units", "@ACRE2 in Test", -8.0, vec![3, 2, 0]),
+        ("@CUP_Units", "@CBA_A3 in Test", 8.0, vec![2, 0, 3]),
+    ] {
+        let from = center(&harness, addon);
+        let to = center(&harness, target) + vec2(60.0, offset);
+        drag(&mut harness, from, to, "addons-insert");
+        let order: Vec<_> = order.iter().map(|index| ids[*index].clone()).collect();
+        assert_eq!(addons(1), order);
+    }
+    // Dragged out of a group, an addon moves: within it, to a place in another
+    // group, and onto the folder of another group. An unticked one stays so.
+    let removed = "path:gone/@Removed".to_owned();
+    let (cba, ace, acre, cup) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    for (addon, target, offset, gameplay, test) in [
+        (
+            "@CUP_Units in Test",
+            "@ACRE2 in Test",
+            -8.0,
+            vec![cba, ace, &removed],
+            vec![cup, acre, cba],
+        ),
+        (
+            "@Removed in LT_Gameplay",
+            "@ACRE2 in Test",
+            -8.0,
+            vec![cba, ace],
+            vec![cup, &removed, acre, cba],
+        ),
+        (
+            "@ACRE2 in Test",
+            "LT_Gameplay",
+            0.0,
+            vec![cba, ace, acre],
+            vec![cup, &removed, cba],
+        ),
+    ] {
+        let from = center(&harness, addon) + vec2(60.0, 0.0);
+        let to = center(&harness, target) + vec2(60.0, offset);
+        drag(&mut harness, from, to, "addons-move");
+        assert_eq!(addons(0).iter().collect::<Vec<_>>(), gameplay);
+        assert_eq!(addons(1).iter().collect::<Vec<_>>(), test);
+    }
+    assert!(!modline().contains(&removed));
+    assert!(modline().contains(acre));
+    // Groups are dragged past each other, open or not.
+    let names = || {
+        let groups = addon_groups::list().unwrap();
+        groups.into_iter().map(|g| g.name).collect::<Vec<_>>()
+    };
+    for (from, to, offset, order) in [
+        (
+            "Test 2",
+            "LT_Gameplay",
+            -10.0,
+            ["Test 2", "LT_Gameplay", "Test"],
+        ),
+        (
+            "Test 2",
+            "@CBA_A3 in Test",
+            10.0,
+            ["LT_Gameplay", "Test", "Test 2"],
+        ),
+    ] {
+        let from = center(&harness, from);
+        let to = center(&harness, to) + vec2(0.0, offset);
+        drag(&mut harness, from, to, "addons-move-group");
+        assert_eq!(names(), order);
+    }
+    addon_groups::save(before).unwrap();
+    launch_selection::save(ticks).unwrap();
+    drop(harness);
+    let mut harness = common::start();
+
     click(&mut harness, "List");
     shot(&mut harness, "addons-list");
 

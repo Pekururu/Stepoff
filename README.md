@@ -51,6 +51,9 @@ Then tick an addon group, pick a server at the bottom and press **Start Game**.
 | Ctrl+K | Search addons, groups and servers. |
 | F5 | Scan your mod folders again. |
 | Drag a mod or folder onto a group | Add it to that group. |
+| Drag a mod or folder between the mods of an open group | Put it in that place. |
+| Drag a mod within its group or to another one | Move it there. |
+| Drag a group up or down | Change the order of your groups. |
 | Right-click a mod, folder or group | See everything you can do with it. |
 | Drop a preset HTML file on the window | Import it as an addon group. |
 

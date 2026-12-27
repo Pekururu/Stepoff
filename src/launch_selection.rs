@@ -70,6 +70,23 @@ impl LaunchSelection {
         }
     }
 
+    /// Follows addons moved from one group to another: unticked ones stay so.
+    pub fn change_group(&mut self, from: &str, to: &str, addons: &[String]) {
+        for addon in addons {
+            let mut untick = |group: &str| {
+                let ids = self.disabled.get_mut(group)?;
+                let index = ids.iter().position(|id| id == addon)?;
+                Some(ids.remove(index))
+            };
+            let unticked = untick(from);
+            untick(to);
+            if let Some(id) = unticked {
+                self.disabled.entry(to.to_owned()).or_default().push(id);
+            }
+        }
+        self.disabled.retain(|_, ids| !ids.is_empty());
+    }
+
     /// Follows addons that got another ID. `moved` maps old to new ones, `groups`
     /// are the groups they changed in; `kept` are the old IDs still in others.
     pub fn move_addons(
@@ -251,6 +268,20 @@ mod tests {
             selection.set_enabled(a, id, false);
         }
         assert_eq!(selection, LaunchSelection::default());
+    }
+
+    #[test]
+    fn ticks_follow_an_addon_to_another_group() {
+        let mut selection = LaunchSelection::default();
+        selection.set_active("a", true);
+        selection.set_active("b", true);
+        selection.set_enabled(&group("a", &["path:x", "path:y"]), "path:x", false);
+        let moved = ["path:x".to_owned(), "path:y".to_owned()];
+        selection.change_group("a", "b", &moved);
+        assert!(!selection.is_enabled("b", "path:x"));
+        assert!(selection.is_enabled("b", "path:y"));
+        // Nothing is left behind for when it comes back ticked.
+        assert!(!selection.disabled.contains_key("a"));
     }
 
     #[test]

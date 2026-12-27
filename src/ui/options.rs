@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use eframe::egui::{Align, Color32, DragAndDrop, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{Align, Color32, DragAndDrop, Rect, Sense, Ui, pos2};
 
 use super::{
     App, FolderTarget,
-    addons::{drag_row, empty, panes, plain_path},
+    addons::{drag_row, drag_scroll, empty, panes, plain_path},
     dialogs::{Confirm, Dialog},
     kit::{self, Font, rect},
 };
@@ -525,19 +525,7 @@ impl App {
     /// is at `top`, and returns the move once it is dropped.
     fn priority_drop(&self, ui: &Ui, list: Rect, top: f32) -> Option<(usize, usize)> {
         let dragged = DragAndDrop::payload::<DraggedPriority>(ui.ctx())?;
-        let pointer = ui.ctx().pointer_interact_pos()?;
-        if !list.contains(pointer) {
-            return None;
-        }
-        // Near an edge, go on to the rows beyond it.
-        let edge = PRIORITY / 2.0;
-        let beyond =
-            (list.top() + edge - pointer.y).max(0.0) - (pointer.y - list.bottom() + edge).max(0.0);
-        if beyond != 0.0 {
-            let step = beyond * 20.0 * ui.input(|input| input.stable_dt.min(0.1));
-            ui.scroll_with_delta(vec2(0.0, step));
-            ui.ctx().request_repaint();
-        }
+        let pointer = drag_scroll(ui, list)?;
         let from = self.modline.iter().position(|id| *id == dragged.0)?;
         // The gap between two rows that is closest to the pointer.
         let gap = ((pointer.y - top) / PRIORITY).round().max(0.0) as usize;
