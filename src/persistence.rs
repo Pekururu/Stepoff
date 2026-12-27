@@ -51,12 +51,24 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
     toml::from_str(&input).map_err(|error| format!("could not parse {}: {error}", path.display()))
 }
 
+#[cfg(windows)]
+fn armasync_folder(base: &Path) -> PathBuf {
+    base.join("armasync-egui")
+}
+
+/// The Armasync settings that the first start will copy, for the installer.
+#[cfg(windows)]
+pub fn armasync_settings() -> Option<PathBuf> {
+    let folder = armasync_folder(&config_base().ok()?);
+    (!settings_files(&folder).is_empty()).then_some(folder)
+}
+
 /// Copies an Armasync installation's settings when Stepoff has none yet.
 /// Returns the folder they came from. The original files are never modified.
 pub fn import_armasync() -> Result<Option<PathBuf>, String> {
     let base = config_base()?;
     #[cfg(windows)]
-    let candidates = [base.join("armasync-egui")];
+    let candidates = [armasync_folder(&base)];
     #[cfg(not(windows))]
     let candidates = {
         let mut candidates = vec![base.join("armasync"), base.join("armasync-egui")];
@@ -69,18 +81,22 @@ pub fn import_armasync() -> Result<Option<PathBuf>, String> {
     import_first(&candidates, &base.join("stepoff"))
 }
 
+fn settings_files(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "toml"))
+        .collect()
+}
+
 fn import_first(candidates: &[PathBuf], target: &Path) -> Result<Option<PathBuf>, String> {
     if target.exists() {
         return Ok(None);
     }
     for source in candidates {
-        let files = fs::read_dir(source)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "toml"))
-            .collect::<Vec<_>>();
+        let files = settings_files(source);
         if files.is_empty() {
             continue;
         }

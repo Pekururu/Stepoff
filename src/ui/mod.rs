@@ -9,6 +9,8 @@ mod options;
 mod presets;
 mod profiles;
 mod repositories;
+#[cfg(windows)]
+pub mod setup;
 
 use std::{
     collections::{HashMap, HashSet},

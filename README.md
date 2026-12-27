@@ -15,6 +15,22 @@ interface follows `stepoff.figcraft`.
   share its lock and file cache and cannot sync the same folder at once.
 - `STEPOFF_SHOTS=<folder> cargo test` also writes screenshots of the UI.
 
+## Windows installer
+
+Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+    cargo build --release --locked
+    ISCC packaging\windows.iss
+
+This writes `dist\stepoff-windows-x86_64-setup.exe`. It installs for the
+current user, without admin rights.
+
+`src/ui/setup.rs` draws the installer and uninstaller windows, and Inno Setup
+does the work behind them. If that window cannot open, Inno Setup's own wizard
+appears. `/VERYSILENT` installs without any window. Before a release, raise the
+version in `Cargo.toml` and put up to three lines in `packaging/whats-new.txt`;
+the update screen shows them.
+
 ## Linux
 
 Launching and voice setup come from
@@ -32,4 +48,4 @@ screenshots of every screen.
 
 ## Not built yet
 
-Starting your own external apps, BattlEye on Linux, and installers.
+Starting your own external apps, BattlEye on Linux, and a Linux package.
