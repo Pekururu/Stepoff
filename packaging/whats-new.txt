@@ -1,3 +1,3 @@
-Stepoff updates: New versions install from the button at the bottom.
-Mod folders: Addons show in the folders your unit uses.
-Load order: Drag addons up or down in Addon Options.
+Access denied: Stepoff now names the file or folder and what helps.
+Read-only mods: Updates replace them instead of failing.
+Addon groups: You can delete the last one too.

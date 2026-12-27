@@ -121,10 +121,11 @@ impl App {
             Align::Min,
         );
 
-        let all_active = self.groups.iter().all(|group| {
-            self.selection.is_active(group)
-                && self.selection.enabled_count(group) == group.addon_ids.len()
-        });
+        let all_active = !self.groups.is_empty()
+            && self.groups.iter().all(|group| {
+                self.selection.is_active(group)
+                    && self.selection.enabled_count(group) == group.addon_ids.len()
+            });
         let label = if all_active {
             "Select None"
         } else {
@@ -450,6 +451,9 @@ impl App {
     /// Lists the groups that lack some of `addons`.
     fn add_menu(&mut self, ui: &mut Ui, addons: &[String]) {
         ui.menu_button("Add to group", |ui| {
+            if self.groups.is_empty() {
+                ui.weak("No groups yet");
+            }
             for group in self.groups.clone() {
                 let present = addons.iter().all(|id| group.addon_ids.contains(id));
                 if ui
@@ -763,6 +767,14 @@ impl App {
         );
         let mut action = None;
         let groups = self.groups.clone();
+        if groups.is_empty() {
+            empty(
+                ui,
+                list,
+                "No addon groups",
+                "Choose New Group, or Modsets for those of your repositories.",
+            );
+        }
         kit::scroll(ui, list, "groups", |ui| {
             for group in &groups {
                 self.group_row(ui, group, &mut action);
@@ -880,11 +892,7 @@ impl App {
             if ui.button("Rename").clicked() {
                 *action = Some(GroupAction::Rename(group.id.clone()));
             }
-            if ui
-                .add_enabled(self.groups.len() > 1, egui::Button::new("Delete"))
-                .on_disabled_hover_text("At least one group must remain")
-                .clicked()
-            {
+            if ui.button("Delete").clicked() {
                 *action = Some(GroupAction::Delete(group.id.clone()));
             }
         });
