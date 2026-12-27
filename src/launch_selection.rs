@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
 };
 
@@ -66,6 +66,34 @@ impl LaunchSelection {
         if !unticked.is_empty() && unticked.len() < group.addon_ids.len() {
             self.disabled.insert(group.id.clone(), unticked);
         }
+    }
+
+    /// Follows addons that got another ID. `moved` maps old to new ones, `groups`
+    /// are the groups they changed in; `kept` are the old IDs still in others.
+    pub fn move_addons(
+        &mut self,
+        moved: &HashMap<String, String>,
+        groups: &HashSet<String>,
+        kept: &HashSet<String>,
+    ) {
+        for (group, ids) in &mut self.disabled {
+            if groups.contains(group) {
+                for id in ids {
+                    if let Some(new) = moved.get(id) {
+                        id.clone_from(new);
+                    }
+                }
+            }
+        }
+        self.load_order = std::mem::take(&mut self.load_order)
+            .into_iter()
+            .flat_map(|id| {
+                let new = moved.get(&id).cloned();
+                let old = (new.is_none() || kept.contains(&id)).then_some(id);
+                [new, old]
+            })
+            .flatten()
+            .collect();
     }
 
     /// Ticks or unticks a whole group.

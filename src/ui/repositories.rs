@@ -10,8 +10,8 @@ use std::{
 use eframe::egui::{self, Align, Color32, Rect, Sense, Ui, pos2, vec2};
 
 use super::{
-    App, addon_name,
-    addons::empty,
+    App, FolderTarget, addon_name,
+    addons::{empty, plain_path},
     dialogs::{Answer, Confirm, Dialog, RepositoryForm, buttons, title_row},
     kit::{self, Font, rect},
     new_id,
@@ -278,6 +278,133 @@ impl App {
         for saved in self.repositories.saved.clone() {
             self.enqueue(saved.id, Task::Check { full: false });
         }
+    }
+
+    /// Mods go into the Arma 3 folder unless the user picks another one.
+    pub(super) fn open_repository_form(&mut self) {
+        self.dialog = Some(Dialog::Repository(RepositoryForm {
+            destination: self.game.clone().unwrap_or_default(),
+            ..RepositoryForm::default()
+        }));
+    }
+
+    /// Downloads to another folder from now on. What is in the old one stays
+    /// there, but addon groups follow to the new one, so that the game does not
+    /// go on loading copies that are no longer updated.
+    pub(super) fn move_repository(&mut self, id: &str, folder: String) {
+        if !self.may_save() {
+            return;
+        }
+        if self.repositories.working_on(id) {
+            self.report(Err(
+                "Wait until this repository is done, then try again".into()
+            ));
+            return;
+        }
+        let find = |list: &[SavedRepository]| list.iter().find(|item| item.id == id).cloned();
+        let Some(old) = find(&self.repositories.saved) else {
+            return;
+        };
+        match repository_store::update(id, folder) {
+            Ok(list) => self.repositories.saved = list,
+            Err(error) => return self.report(Err(error)),
+        }
+        let Some(new) = find(&self.repositories.saved) else {
+            return;
+        };
+        if new.destination == old.destination {
+            return;
+        }
+        // With another repository in the old folder, only the groups made from
+        // this one's modsets certainly mean this one.
+        let shared = self
+            .repositories
+            .saved
+            .iter()
+            .any(|item| item.destination == old.destination);
+        let detail = self.repositories.details.entry(id.to_owned()).or_default();
+        detail.plan = None;
+        let names = detail.snapshot.as_ref().map(|snapshot| {
+            let names = snapshot
+                .addons
+                .iter()
+                .map(|addon| addon.name.to_lowercase());
+            names.collect::<HashSet<_>>()
+        });
+        let mut groups = self.groups.clone();
+        let (moved, changed) = move_groups(&mut groups, &old, &new.destination, names, shared);
+        self.follow_addons(groups, &moved, &changed);
+        self.scan();
+        self.enqueue(id.to_owned(), Task::Check { full: false });
+    }
+
+    /// Saves groups whose addons got new IDs, with everything that refers to them.
+    fn follow_addons(
+        &mut self,
+        groups: Vec<AddonGroup>,
+        moved: &HashMap<String, String>,
+        changed: &HashSet<String>,
+    ) {
+        if moved.is_empty() {
+            return;
+        }
+        let kept = groups
+            .iter()
+            .flat_map(|group| &group.addon_ids)
+            .filter(|addon| moved.contains_key(*addon))
+            .cloned()
+            .collect::<HashSet<_>>();
+        let mut profiles = self.current_profiles();
+        for profile in &mut profiles.profiles {
+            profile.selection.move_addons(moved, changed, &kept);
+        }
+        let mut selection = self.selection.clone();
+        selection.move_addons(moved, changed, &kept);
+        self.save_groups(groups);
+        self.save_profiles(profiles);
+        self.save_selection(selection);
+    }
+
+    /// Finds addons that groups expect right in a download folder, but that the
+    /// repository has in a subfolder: added before they were downloaded.
+    pub(super) fn relink_addons(&mut self) {
+        if self.config_error.is_some() {
+            return;
+        }
+        let mut found = HashMap::new();
+        for saved in &self.repositories.saved {
+            let destination = Path::new(&saved.destination);
+            let detail = self.repositories.details.get(&saved.id);
+            let Some(snapshot) = detail.and_then(|detail| detail.snapshot.as_ref()) else {
+                continue;
+            };
+            for addon in snapshot.addons.iter().filter(|addon| !addon.duplicate_name) {
+                let expected = destination.join(&addon.name);
+                let remote = Path::new(&addon.remote_path);
+                let folder = repository::addon_folder(destination, &addon.name, remote);
+                if folder != expected
+                    && let Ok(folder) = folder.canonicalize()
+                {
+                    let key = expected.to_string_lossy().to_lowercase();
+                    found.entry(key).or_insert(folder);
+                }
+            }
+        }
+        let (mut moved, mut changed) = (HashMap::new(), HashSet::new());
+        let mut groups = self.groups.clone();
+        for group in &mut groups {
+            for addon in &mut group.addon_ids {
+                let folder = addon
+                    .strip_prefix("path:")
+                    .and_then(|path| found.get(&path.to_lowercase()));
+                if let Some(folder) = folder {
+                    let target = format!("path:{}", folder.display());
+                    moved.insert(std::mem::replace(addon, target.clone()), target);
+                    changed.insert(group.id.clone());
+                }
+            }
+        }
+        self.follow_addons(groups, &moved, &changed);
     }
 
     fn enqueue(&mut self, id: String, task: Task) {
@@ -612,7 +739,7 @@ impl App {
             .show(ui, rect(1140.0 + shift, top, 120.0, 36.0))
             .clicked()
         {
-            self.dialog = Some(Dialog::Repository(RepositoryForm::default()));
+            self.open_repository_form();
         }
 
         let height = if self.repositories.busy() {
@@ -759,6 +886,10 @@ impl App {
             kit::colors().muted,
             Align::Min,
         );
+        let folder = plain_path(&saved.destination);
+        let place = rect(left + 80.0, top + 86.0, card.width() - 120.0, 16.0);
+        let font = Font::Regular.id(10.5);
+        kit::text(ui, place, folder, font, kit::colors().muted, Align::Min);
 
         let (state, color) = if working {
             ("WORKING", kit::colors().accent)
@@ -1017,6 +1148,14 @@ impl App {
         if ui.button("Open folder").clicked() {
             self.open_path(Path::new(&saved.destination));
         }
+        if ui
+            .add_enabled(!working, egui::Button::new("Change download folder"))
+            .on_hover_text("Downloaded mods stay in the old folder")
+            .clicked()
+        {
+            let target = FolderTarget::Destination(saved.id.clone());
+            self.pick_folder(target, "Select the download folder");
+        }
         ui.separator();
         if ui
             .add_enabled(!working, egui::Button::new("Remove"))
@@ -1270,4 +1409,114 @@ fn badge_icon(id: &str) -> &'static str {
     ];
     let sum = id.bytes().map(usize::from).sum::<usize>();
     BADGES[sum % BADGES.len()]
+}
+/// Points addon groups at `destination` where they mean addons of `old`, which
+/// has the addons in `names`, if that is known. Returns the new addon IDs by
+/// their old ones, and the groups that changed.
+fn move_groups(
+    groups: &mut [AddonGroup],
+    old: &SavedRepository,
+    destination: &str,
+    names: Option<HashSet<String>>,
+    shared: bool,
+) -> (HashMap<String, String>, HashSet<String>) {
+    let target = |addon: &str| {
+        let path = Path::new(addon.strip_prefix("path:")?);
+        let name = path.file_name()?;
+        let ours = names
+            .as_ref()
+            .is_none_or(|names| names.contains(&name.to_string_lossy().to_lowercase()));
+        (ours && path.starts_with(&old.destination))
+            .then(|| format!("path:{}", Path::new(destination).join(name).display()))
+    };
+    let (mut moved, mut changed) = (HashMap::new(), HashSet::new());
+    for group in groups {
+        let linked = group
+            .source
+            .as_ref()
+            .is_some_and(|source| source.repository_id == old.id);
+        if !linked && (shared || names.is_none()) {
+            continue;
+        }
+        for addon in &mut group.addon_ids {
+            if let Some(target) = target(addon) {
+                moved.insert(std::mem::replace(addon, target.clone()), target);
+                changed.insert(group.id.clone());
+            }
+        }
+    }
+    (moved, changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_follow_a_repository_to_another_folder() {
+        use crate::launch_selection::LaunchSelection;
+
+        let root = std::env::temp_dir();
+        let id =
+            |folder: &str, addon: &str| format!("path:{}", root.join(folder).join(addon).display());
+        let old = SavedRepository {
+            id: "unit".into(),
+            name: "Unit".into(),
+            autoconfig_url: String::new(),
+            destination: root.join("old").display().to_string(),
+            modset: None,
+        };
+        let group = |name: &str, linked: bool, addon_ids: Vec<String>| AddonGroup {
+            id: name.into(),
+            name: name.into(),
+            addon_ids,
+            source: linked.then(|| GroupSource {
+                repository_id: "unit".into(),
+                modset_name: "Main".into(),
+            }),
+        };
+        let before = vec![
+            group(
+                "linked",
+                true,
+                vec![id("old", "Core/@ACE"), "dlc:gm".into()],
+            ),
+            group(
+                "own",
+                false,
+                vec![id("old", "Core/@ACE"), id("old", "@mine")],
+            ),
+        ];
+        let new = root.join("new").display().to_string();
+        let names = || Some(HashSet::from(["@ace".to_owned()]));
+
+        let mut groups = before.clone();
+        move_groups(&mut groups, &old, &new, names(), false);
+        assert_eq!(groups[0].addon_ids, [id("new", "@ACE"), "dlc:gm".into()]);
+        assert_eq!(groups[1].addon_ids, [id("new", "@ACE"), id("old", "@mine")]);
+
+        let mut groups = before.clone();
+        let (moved, changed) = move_groups(&mut groups, &old, &new, names(), true);
+        assert_eq!(groups[0].addon_ids[0], id("new", "@ACE"));
+        assert_eq!(
+            groups[1].addon_ids, before[1].addon_ids,
+            "may be the other's"
+        );
+
+        let old_id = before[0].addon_ids[0].clone();
+        let mut selection = LaunchSelection {
+            load_order: vec![id("old", "@mine"), old_id.clone()],
+            disabled: ["linked", "own"]
+                .map(|group| (group.to_owned(), vec![old_id.clone()]))
+                .into(),
+            ..LaunchSelection::default()
+        };
+        selection.move_addons(&moved, &changed, &HashSet::from([old_id.clone()]));
+        assert_eq!(
+            selection.load_order,
+            [id("old", "@mine"), id("new", "@ACE"), old_id.clone()]
+        );
+        assert_eq!(selection.disabled["linked"], [id("new", "@ACE")]);
+        assert_eq!(selection.disabled["own"], [old_id]);
+    }
 }

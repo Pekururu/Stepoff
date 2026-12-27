@@ -216,22 +216,32 @@ struct ManifestEntry {
 }
 
 impl SyncManifest {
-    /// Arma3Sync installs addons in the subfolders their repository has them in,
-    /// Stepoff puts them all side by side. Addons that Arma3Sync installed are
-    /// updated where they are instead of being downloaded a second time.
-    fn keep_nested_addons(&mut self, destination: &Path) {
+    /// Puts addons into the subfolders their repository has them in, as Arma3Sync
+    /// does. Earlier versions put them all side by side; those are updated where
+    /// they are instead of being downloaded a second time.
+    fn place_addons(&mut self, destination: &Path) {
         let mut nested = std::collections::HashMap::new();
         for entry in &mut self.entries {
             let keep = *nested
                 .entry(entry.addon_remote_root.clone())
                 .or_insert_with(|| {
-                    !destination.join(&entry.addon_name).is_dir()
-                        && destination.join(&entry.addon_remote_root).is_dir()
+                    addon_folder(destination, &entry.addon_name, &entry.addon_remote_root)
+                        != destination.join(&entry.addon_name)
                 });
             if keep {
                 entry.local_path = entry.remote_path.clone();
             }
         }
+    }
+}
+
+/// Where an addon of a repository is, or will be.
+pub(crate) fn addon_folder(destination: &Path, name: &str, remote: &Path) -> PathBuf {
+    let direct = destination.join(name);
+    if direct.is_dir() {
+        direct
+    } else {
+        destination.join(remote)
     }
 }
 
@@ -299,7 +309,7 @@ pub async fn plan_sync<F: Fn(CheckProgress) + Send + 'static>(
         let _lock = root.lock().map_err(local_error)?;
         control.checkpoint()?;
         let (mut manifest, _) = fetch_repository_metadata(&transfer)?;
-        manifest.keep_nested_addons(&destination);
+        manifest.place_addons(&destination);
         let mut plan = build_sync_plan_controlled(
             &manifest,
             &selected_addons,
@@ -356,7 +366,7 @@ where
         recover_install(&root, &control)?;
         control.checkpoint()?;
         let (mut manifest, _) = fetch_repository_metadata(&transfer)?;
-        manifest.keep_nested_addons(&destination);
+        manifest.place_addons(&destination);
         let plan = build_sync_plan_controlled(
             &manifest,
             &selected_addons,

@@ -210,6 +210,9 @@ impl App {
             (_, SourceKind::Custom) => "LOCAL",
         };
         let (state, color) = match source.status {
+            SourceStatus::Ready if source.part_of.is_some() => {
+                ("  ·  SHOWN IN ITS PARENT FOLDER", kit::colors().muted)
+            }
             SourceStatus::Ready => ("", kit::colors().muted),
             SourceStatus::Disabled => ("  ·  DISABLED", kit::colors().muted),
             SourceStatus::Missing => ("  ·  FOLDER MISSING", kit::colors().danger),

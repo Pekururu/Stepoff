@@ -35,7 +35,7 @@ fn imports_both_versions() {
         assert_eq!(
             report.added,
             [
-                "2 addon folders",
+                "1 addon folder",
                 "2 repositories",
                 "2 servers",
                 "3 addon groups",
@@ -100,7 +100,10 @@ fn imports_both_versions() {
         // A second import finds nothing new.
         let again = arma3sync::import(&settings).unwrap();
         assert!(again.added.is_empty(), "{:?}", again.added);
-        assert_eq!(sources::list().unwrap().len(), 2);
+        assert_eq!(sources::list().unwrap().len(), 1);
+        let catalog = sources::catalog().unwrap();
+        let ace = catalog.iter().find(|addon| addon.folder == "@ace").unwrap();
+        assert_eq!(ace.subfolder, "Unit mods");
         assert_eq!(launcher_profiles::load().unwrap().profiles.len(), 2);
     }
 

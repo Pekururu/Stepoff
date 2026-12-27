@@ -6,6 +6,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// How far below a source addons are looked for.
+const MAX_DEPTH: usize = 8;
+/// Keeps a whole drive as a source from taking forever.
+const MAX_FOLDERS: usize = 20_000;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
@@ -49,6 +54,8 @@ pub struct AddonSource {
     pub status: SourceStatus,
     pub addon_count: usize,
     pub managed_by_repository: bool,
+    /// Another source whose subfolder this is, by name. That one has the addons.
+    pub part_of: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -57,6 +64,8 @@ pub struct DiscoveredAddon {
     pub id: String,
     pub name: String,
     pub folder: String,
+    /// Folders between the source and the addon, empty right inside the source.
+    pub subfolder: String,
     pub path: String,
     pub source_kind: SourceKind,
     pub source_id: String,
@@ -72,9 +81,10 @@ pub fn list() -> Result<Vec<AddonSource>, String> {
         save(&config)?;
     }
     let repositories = crate::repository_store::list()?;
-    Ok(effective_sources(config.sources, &repositories)
+    let sources = effective_sources(config.sources, &repositories);
+    Ok(sources
         .iter()
-        .map(inspect)
+        .map(|source| inspect(source, &sources))
         .collect())
 }
 
@@ -152,9 +162,13 @@ pub fn catalog() -> Result<Vec<DiscoveredAddon>, String> {
 
     let mut discovered = Vec::new();
     let mut identities = HashSet::new();
-    for source in effective.iter().filter(|source| source.enabled) {
+    let others = paths(&effective);
+    for source in effective
+        .iter()
+        .filter(|source| source.enabled && containing(source, &effective).is_none())
+    {
         let root = Path::new(&source.path);
-        let Ok(mod_roots) = discover_mod_roots(root, source.kind) else {
+        let Ok(mod_roots) = discover_mod_roots(root, source.kind, &others) else {
             continue;
         };
         for mod_root in mod_roots {
@@ -164,6 +178,12 @@ pub fn catalog() -> Result<Vec<DiscoveredAddon>, String> {
                 .and_then(|value| value.to_str())
                 .unwrap_or("Unnamed addon")
                 .to_owned();
+            let subfolder = mod_root
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::parent)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let workshop_id = (source.kind == SourceKind::Workshop)
                 .then(|| folder.parse::<u64>().ok())
                 .flatten()
@@ -178,6 +198,7 @@ pub fn catalog() -> Result<Vec<DiscoveredAddon>, String> {
                 id: format!("path:{}", canonical.to_string_lossy()),
                 name,
                 folder,
+                subfolder,
                 path: canonical.to_string_lossy().into_owned(),
                 source_kind: source.kind,
                 source_id: source.id.clone(),
@@ -289,15 +310,22 @@ pub fn reorder(ids: &[String]) -> Result<Vec<AddonSource>, String> {
     list()
 }
 
-fn inspect(source: &StoredSource) -> AddonSource {
+fn paths(sources: &[StoredSource]) -> Vec<PathBuf> {
+    sources.iter().map(|source| (&source.path).into()).collect()
+}
+
+fn inspect(source: &StoredSource, sources: &[StoredSource]) -> AddonSource {
     let path = Path::new(&source.path);
+    let part_of = containing(source, sources).map(|outer| outer.name.clone());
     let (status, addon_count) = if !source.enabled {
         (SourceStatus::Disabled, 0)
     } else if !path.is_dir() {
         (SourceStatus::Missing, 0)
+    } else if part_of.is_some() {
+        (SourceStatus::Ready, 0)
     } else {
-        match count_addons(path, source.kind) {
-            Ok(count) => (SourceStatus::Ready, count),
+        match discover_mod_roots(path, source.kind, &paths(sources)) {
+            Ok(mods) => (SourceStatus::Ready, mods.len()),
             Err(()) => (SourceStatus::Unreadable, 0),
         }
     };
@@ -310,44 +338,89 @@ fn inspect(source: &StoredSource) -> AddonSource {
         status,
         addon_count,
         managed_by_repository: source.id.starts_with("repository:"),
+        part_of,
     }
 }
 
-fn count_addons(root: &Path, kind: SourceKind) -> Result<usize, ()> {
-    discover_mod_roots(root, kind).map(|roots| roots.len())
-}
-
-fn discover_mod_roots(root: &Path, kind: SourceKind) -> Result<Vec<PathBuf>, ()> {
+/// Mods in a folder and its subfolders, as Arma3Sync finds them. The game folder
+/// has the game's own data and DLC as well, so only `@` folders count there, and
+/// it leaves out `others`, folders that are sources themselves.
+fn discover_mod_roots(
+    root: &Path,
+    kind: SourceKind,
+    others: &[PathBuf],
+) -> Result<Vec<PathBuf>, ()> {
     // An @-prefixed directory is an explicit Arma addon boundary. Even when
     // it contains optional addon folders, those nested folders must not be
     // promoted to independent launch entries.
-    if kind == SourceKind::Custom && (has_addon_prefix(root) || looks_like_mod(root)) {
+    let game = kind == SourceKind::Game || root.join(crate::game_launch::GAME).is_file();
+    if kind == SourceKind::Custom && (has_addon_prefix(root) || (!game && looks_like_mod(root))) {
         return Ok(vec![root.to_owned()]);
     }
-    let entries = fs::read_dir(root).map_err(|_| ())?;
-    let mut roots: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .take(10_000)
-        .filter_map(|entry| {
+    let mut mods = Vec::new();
+    let mut folders = vec![(root.to_owned(), 0)];
+    let mut visited = 0;
+    while let Some((folder, depth)) = folders.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(_) if depth == 0 => return Err(()),
+            Err(_) => continue,
+        };
+        for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
             if !path.is_dir() {
-                return None;
+                continue;
             }
-            let explicit_addon = entry.file_name().to_string_lossy().starts_with('@');
-            if !explicit_addon && !looks_like_mod(&path) {
-                return None;
+            visited += 1;
+            if visited > MAX_FOLDERS {
+                break;
             }
-            if kind == SourceKind::Game && !explicit_addon {
-                return None;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_mod = looks_like_mod(&path);
+            if name.starts_with('@') || (is_mod && !game) {
+                mods.push(path);
+            } else if !is_mod
+                && kind != SourceKind::Workshop
+                && depth < MAX_DEPTH
+                && !name.starts_with('.')
+                && !(game
+                    && (name == "!Workshop"
+                        || others.iter().any(|other| {
+                            other.file_name() == path.file_name() && same_path(other, &path)
+                        })))
+            {
+                folders.push((path, depth + 1));
             }
-            Some(path)
-        })
-        .collect();
-    roots.sort_by_key(|path| {
+        }
+    }
+    mods.sort_by_key(|path| {
         path.file_name()
             .map(|value| value.to_string_lossy().to_lowercase())
     });
-    Ok(roots)
+    Ok(mods)
+}
+
+/// Mods in a folder the user would add as a source.
+pub(crate) fn mods_in(folder: &Path) -> Vec<PathBuf> {
+    discover_mod_roots(folder, SourceKind::Custom, &[]).unwrap_or_default()
+}
+
+/// The enabled source that already shows what is in `source`.
+fn containing<'a>(source: &StoredSource, sources: &'a [StoredSource]) -> Option<&'a StoredSource> {
+    let path = Path::new(&source.path);
+    sources
+        .iter()
+        .filter(|outer| {
+            let folder = Path::new(&outer.path);
+            outer.enabled
+                && outer.kind == SourceKind::Custom
+                && source.kind == SourceKind::Custom
+                && !same_path(folder, path)
+                && path.ancestors().any(|part| same_path(folder, part))
+                && !has_addon_prefix(folder)
+                && !folder.join(crate::game_launch::GAME).is_file()
+        })
+        .min_by_key(|outer| outer.path.len())
 }
 
 fn has_addon_prefix(path: &Path) -> bool {
@@ -500,9 +573,9 @@ mod tests {
 
         let sources = effective_sources(Vec::new(), std::slice::from_ref(&repo));
         assert_eq!(sources.len(), 1);
-        assert!(inspect(&sources[0]).managed_by_repository);
+        assert!(inspect(&sources[0], &[]).managed_by_repository);
         assert_eq!(
-            discover_mod_roots(&destination, sources[0].kind).unwrap(),
+            discover_mod_roots(&destination, sources[0].kind, &[]).unwrap(),
             [mod_path]
         );
 
@@ -516,7 +589,7 @@ mod tests {
         let sources = effective_sources(vec![explicit], &[repo]);
         assert_eq!(sources.len(), 1);
         assert!(!sources[0].enabled);
-        assert!(!inspect(&sources[0]).managed_by_repository);
+        assert!(!inspect(&sources[0], &[]).managed_by_repository);
     }
 
     #[test]
@@ -540,6 +613,58 @@ mod tests {
         assert!(remove_legacy_automatic_sources(&mut sources));
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].id, "custom-1");
+    }
+
+    #[test]
+    fn a_source_inside_another_is_shown_there() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = |path: &str| StoredSource {
+            id: path.into(),
+            name: path.into(),
+            path: temp.path().join(path).to_string_lossy().into_owned(),
+            kind: SourceKind::Custom,
+            enabled: true,
+        };
+        for folder in ["Mods/Core/@ace", "Mods 2"] {
+            fs::create_dir_all(temp.path().join(folder)).unwrap();
+        }
+        let mut sources = [source("Mods/Core"), source("Mods"), source("Mods 2")];
+        let part_of = |sources: &[StoredSource]| {
+            let shown = sources.iter().map(|item| inspect(item, sources).part_of);
+            shown.collect::<Vec<_>>()
+        };
+        assert_eq!(part_of(&sources), [Some("Mods".into()), None, None]);
+        sources[1].enabled = false;
+        assert_eq!(part_of(&sources), [None, None, None]);
+        sources[1].enabled = true;
+        // The game folder does not offer everything in its subfolders.
+        fs::write(temp.path().join("Mods").join(crate::game_launch::GAME), "").unwrap();
+        assert_eq!(part_of(&sources), [None, None, None]);
+    }
+
+    #[test]
+    fn the_game_folder_offers_only_the_mods_in_it() {
+        let temp = tempfile::tempdir().unwrap();
+        for folder in [
+            "Addons",
+            "GM/Addons",
+            "@ace/addons",
+            "Unit/Core/@cba/addons",
+            "Own/@mine",
+            "!Workshop/@steam",
+        ] {
+            fs::create_dir_all(temp.path().join(folder)).unwrap();
+        }
+        fs::write(temp.path().join("Addons/data.pbo"), "").unwrap();
+        fs::write(temp.path().join("GM/Addons/gm.pbo"), "").unwrap();
+        fs::write(temp.path().join(crate::game_launch::GAME), "").unwrap();
+        assert_eq!(
+            discover_mod_roots(temp.path(), SourceKind::Custom, &[temp.path().join("Own")]),
+            Ok(vec![
+                temp.path().join("@ace"),
+                temp.path().join("Unit").join("Core").join("@cba")
+            ])
+        );
     }
 
     #[test]
@@ -576,10 +701,12 @@ mod tests {
         let nested = addon.join("optionals/@ace_nomedical/addons");
         fs::create_dir_all(&nested).expect("create nested optional addon fixture");
 
-        let direct = discover_mod_roots(&addon, SourceKind::Custom).expect("scan addon source");
+        let direct =
+            discover_mod_roots(&addon, SourceKind::Custom, &[]).expect("scan addon source");
         assert_eq!(direct, vec![addon.clone()]);
 
-        let parent = discover_mod_roots(&root, SourceKind::Custom).expect("scan parent source");
+        let parent =
+            discover_mod_roots(&root, SourceKind::Custom, &[]).expect("scan parent source");
         assert_eq!(parent, vec![addon]);
 
         fs::remove_dir_all(root).expect("remove addon fixture");

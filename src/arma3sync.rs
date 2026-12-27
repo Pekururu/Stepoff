@@ -112,37 +112,70 @@ impl Settings {
     }
 }
 
-/// The settings folder used last, if Arma3Sync is on this PC.
+/// The settings folder used last, if Arma3Sync is on this PC. The original keeps
+/// its settings where it is installed or unpacked, which can be on any drive.
 #[cfg(windows)]
 pub fn find() -> Option<PathBuf> {
     let variable = |name| std::env::var_os(name).map(PathBuf::from);
-    let mut folders = variable("APPDATA")
-        .map(|folder| folder.join("Arma3Sync"))
-        .into_iter()
-        .collect::<Vec<_>>();
-    let mut programs = ["ProgramFiles", "ProgramFiles(x86)"]
-        .into_iter()
-        .filter_map(variable)
-        .map(|folder| folder.join("Arma3Sync"))
-        .chain(uninstall_folder())
-        .collect::<Vec<_>>();
+    let mut programs = uninstall_folders();
+    programs.extend(drives().iter().flat_map(|drive| search(drive)));
     // Windows moves what an older program writes into Program Files here.
     if let Some(local) = variable("LOCALAPPDATA") {
         let moved = programs
             .iter()
-            .filter_map(|folder| {
+            .map(|folder| {
                 let inside = folder.components().skip(2).collect::<PathBuf>();
-                Some(local.join("VirtualStore").join(inside)).filter(|path| path.is_dir())
+                local.join("VirtualStore").join(inside)
             })
             .collect::<Vec<_>>();
         programs.extend(moved);
     }
-    folders.extend(programs);
-    folders
+    programs.extend(variable("APPDATA").map(|folder| folder.join("Arma3Sync")));
+    programs
         .into_iter()
         .filter_map(|folder| Some((changed(&folder)?, folder)))
         .max_by_key(|(time, _)| *time)
         .map(|(_, folder)| folder)
+}
+
+/// Folders called something like Arma3Sync, at most three levels down.
+#[cfg(windows)]
+fn search(drive: &Path) -> Vec<PathBuf> {
+    let skipped = ["windows", "users", "programdata", "$recycle.bin"];
+    walkdir::WalkDir::new(drive)
+        .min_depth(1)
+        .max_depth(3)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.file_type().is_dir()
+                && !skipped.contains(&&*entry.file_name().to_string_lossy().to_lowercase())
+        })
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            name.replace([' ', '-', '_'], "").contains("a3sync")
+        })
+        .map(walkdir::DirEntry::into_path)
+        .collect()
+}
+
+/// Built-in drives. Network drives and sticks can take long to answer.
+#[cfg(windows)]
+fn drives() -> Vec<PathBuf> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    const FIXED: u32 = 3;
+    ('A'..='Z')
+        .map(|letter| format!(r"{letter}:\"))
+        .filter(|root| {
+            let text = root.encode_utf16().chain([0]).collect::<Vec<_>>();
+            // SAFETY: `text` ends in a zero and outlives the call.
+            unsafe { GetDriveTypeW(text.as_ptr()) == FIXED }
+        })
+        .map(PathBuf::from)
+        .collect()
 }
 
 #[cfg(not(windows))]
@@ -150,20 +183,48 @@ pub fn find() -> Option<PathBuf> {
     None
 }
 
-/// Where Arma3Sync's own installer put it, when that was somewhere else.
+/// Where installers say they put Arma3Sync.
 #[cfg(windows)]
-fn uninstall_folder() -> Option<PathBuf> {
+fn uninstall_folders() -> Vec<PathBuf> {
     use std::os::windows::process::CommandExt;
-    let key = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Arma3Sync";
-    let output = std::process::Command::new("reg.exe")
-        .args(["query", key, "/v", "UninstallString", "/reg:32"])
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let (_, value) = text.split_once("REG_SZ")?;
-    let program = value.trim().trim_matches('"');
-    Some(Path::new(program).parent()?.to_owned())
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    [
+        ("HKLM", "/reg:32"),
+        ("HKLM", "/reg:64"),
+        ("HKCU", "/reg:64"),
+    ]
+    .into_iter()
+    .filter_map(|(hive, view)| {
+        std::process::Command::new("reg.exe")
+            .args(["query", &format!(r"{hive}\{key}"), "/s", "/f", "arma3sync"])
+            .args(["/d", view])
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()
+    })
+    .flat_map(|output| folders_in(&String::from_utf8_lossy(&output.stdout)))
+    .collect()
+}
+
+/// Folders of the paths in `reg.exe`'s output: a value is a folder itself, or a
+/// program in one, maybe in quotes and with arguments.
+#[cfg(windows)]
+fn folders_in(output: &str) -> Vec<PathBuf> {
+    output
+        .lines()
+        .filter_map(|line| line.split_once("REG_SZ"))
+        .map(|(_, value)| value.trim())
+        .flat_map(|value| {
+            let path = value
+                .strip_prefix('"')
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or(value);
+            [Some(Path::new(path)), Path::new(path).parent()]
+        })
+        .flatten()
+        .filter(|path| path.is_absolute())
+        .map(Path::to_owned)
+        .collect()
 }
 
 fn configuration_file(folder: &Path) -> Option<PathBuf> {
@@ -537,24 +598,11 @@ pub fn import(settings: &Settings) -> Result<Report, String> {
 
     // Folders first: they decide what an addon's ID is.
     let mut finder = Finder::new(settings);
-    let mut folders = settings
+    let folders = settings
         .folders()
         .into_iter()
         .map(Path::to_owned)
         .collect::<Vec<_>>();
-    let names = settings
-        .profiles
-        .iter()
-        .flat_map(|profile| &profile.groups)
-        .flat_map(|group| &group.addons);
-    for (name, _) in names {
-        // Arma3Sync looks into subfolders, Stepoff wants them named.
-        if let Some(parent) = finder.nested(name)
-            && !folders.contains(&parent)
-        {
-            folders.push(parent);
-        }
-    }
     for folder in &folders {
         if !folder.is_dir() {
             notes.push(format!("Addon folder not found: {}", folder.display()));
@@ -568,6 +616,9 @@ pub fn import(settings: &Settings) -> Result<Report, String> {
         }
     }
 
+    let game = crate::steam::discover_arma()
+        .map(|arma| arma.game_directory)
+        .filter(|folder| folder.join(crate::game_launch::GAME).is_file());
     for repository in &settings.repositories {
         let name = &repository.name;
         if saved
@@ -576,7 +627,7 @@ pub fn import(settings: &Settings) -> Result<Report, String> {
         {
             continue;
         }
-        let destination = repository.destination.as_deref();
+        let destination = repository.destination.as_deref().or(game.as_deref());
         let Some(destination) = destination.or(folders.first().map(PathBuf::as_path)) else {
             notes.push(format!("Repository {name}: it has no download folder"));
             continue;
@@ -838,31 +889,20 @@ impl Finder {
             .find(|path| path.is_dir())
     }
 
-    /// The folder that holds the addon, when it is not a search folder itself.
+    /// An addon in a subfolder of a search folder.
     fn nested(&mut self, name: &str) -> Option<PathBuf> {
-        if crate::dlc::is_handle(name) || self.direct(name).is_some() {
-            return None;
-        }
         let folders = &self.folders;
         let nested = self.nested.get_or_insert_with(|| {
             let mut nested = HashMap::new();
-            for entry in folders
-                .iter()
-                .flat_map(|folder| walkdir::WalkDir::new(folder).min_depth(2).max_depth(3))
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_dir())
-            {
-                let name = entry.file_name().to_string_lossy().to_lowercase();
-                if name.starts_with('@') {
-                    nested.entry(name).or_insert_with(|| entry.into_path());
+            for path in folders.iter().flat_map(|folder| sources::mods_in(folder)) {
+                if let Some(name) = path.file_name() {
+                    let name = name.to_string_lossy().to_lowercase();
+                    nested.entry(name).or_insert(path);
                 }
             }
             nested
         });
-        nested
-            .get(&name.to_lowercase())?
-            .parent()
-            .map(Path::to_owned)
+        nested.get(&name.to_lowercase()).cloned()
     }
 
     /// Stepoff's ID for an addon. One that is not on disk is expected in `home`,
@@ -873,7 +913,7 @@ impl Finder {
         }
         let path = self
             .direct(name)
-            .or_else(|| Some(self.nested(name)?.join(name)))
+            .or_else(|| self.nested(name))
             .and_then(|path| fs::canonicalize(path).ok())
             .unwrap_or_else(|| {
                 let home = home.or(self.folders.first().map(PathBuf::as_path));
@@ -883,5 +923,38 @@ impl Finder {
                     .join(name)
             });
         format!("path:{}", path.display())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_folders_on_any_drive() {
+        let drive = tempfile::tempdir().unwrap();
+        for folder in [
+            "Games/Arma/ArmA3Sync-1-7-108",
+            "a3 sync",
+            "Users/arma3sync",
+            "x/y/z/a3sync",
+        ] {
+            std::fs::create_dir_all(drive.path().join(folder)).unwrap();
+        }
+        let mut found = search(drive.path());
+        found.sort();
+        let expected = ["Games/Arma/ArmA3Sync-1-7-108", "a3 sync"];
+        assert_eq!(found, expected.map(|folder| drive.path().join(folder)));
+        assert!(!drives().is_empty());
+    }
+
+    #[test]
+    fn reads_folders_from_the_registry() {
+        let output = "HKEY_LOCAL_MACHINE\\X\r\n    DisplayName    REG_SZ    Arma3Sync\r\n    \
+            UninstallString    REG_SZ    \"D:\\My Games\\Arma3Sync\\uninstall.exe\" /x\r\n    \
+            InstallLocation    REG_SZ    E:\\Tools\\Arma3Sync\\\r\n";
+        let folders = folders_in(output);
+        assert!(folders.contains(&r"D:\My Games\Arma3Sync".into()));
+        assert!(folders.contains(&r"E:\Tools\Arma3Sync".into()));
     }
 }

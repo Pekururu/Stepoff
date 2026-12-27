@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Context, Key, Modifiers, Rect, Sense, Ui, pos2, 
 
 use super::{
     App, FolderTarget, Screen, addon_name,
+    addons::folder_keys,
     import::Import,
     kit::{self, Font, rect},
     look::LookForm,
@@ -68,7 +69,7 @@ impl ServerForm {
 
 #[derive(Default)]
 pub(super) struct RepositoryForm {
-    url: String,
+    pub url: String,
     pub destination: String,
     pub busy: bool,
     pub error: Option<String>,
@@ -735,8 +736,9 @@ impl App {
             Jump::Screen(screen) => self.screen = screen,
             Jump::Addon(id) => {
                 self.screen = Screen::Addons;
-                if let Some(source) = self.addon(&id).map(|addon| addon.source_id.clone()) {
-                    self.addons.open_sources.insert(source);
+                if let Some(addon) = self.addon(&id) {
+                    let folders = folder_keys(addon);
+                    self.addons.open_sources.extend(folders);
                 }
                 self.addons.reveal(id);
             }

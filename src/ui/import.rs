@@ -25,7 +25,10 @@ pub(super) enum Import {
 impl App {
     /// Looks at `folder`, or for the settings used last.
     pub(super) fn open_import(&mut self, folder: Option<&Path>) {
-        let found = folder.map(Path::to_owned).or_else(arma3sync::find);
+        let found = folder
+            .map(Path::to_owned)
+            .or_else(|| self.arma3sync.clone())
+            .or_else(arma3sync::find);
         let import = match found.as_deref().map(arma3sync::read) {
             None => Import::Missing("No Arma3Sync settings were found on this PC".into()),
             Some(Err(error)) => Import::Missing(error),

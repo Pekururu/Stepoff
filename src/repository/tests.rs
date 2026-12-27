@@ -566,7 +566,7 @@ mod reliability_tests {
     }
 
     #[test]
-    fn updates_addons_where_arma3sync_put_them() {
+    fn puts_addons_where_arma3sync_does() {
         let temp = tempfile::tempdir().unwrap();
         for file in [
             "Core/@Test/file",
@@ -595,9 +595,9 @@ mod reliability_tests {
             },
             entries: vec![nested("@Test"), nested("@New")],
         };
-        manifest.keep_nested_addons(temp.path());
+        manifest.place_addons(temp.path());
         assert_eq!(manifest.entries[0].local_path, Path::new("Core/@Test/file"));
-        assert_eq!(manifest.entries[1].local_path, Path::new("@New/file"));
+        assert_eq!(manifest.entries[1].local_path, Path::new("Core/@New/file"));
 
         let addons = ["@Test".to_owned(), "@New".to_owned()];
         let plan = build_sync_plan(&manifest, &addons, temp.path(), &|_| {}).unwrap();
@@ -611,13 +611,13 @@ mod reliability_tests {
         assert!(temp.path().join("Core/@Test/file").exists());
         assert!(temp.path().join("Core/@Own/own.pbo").exists());
 
-        // Beside the nested one, Stepoff's own copy counts.
+        // Beside the nested one, a copy right in the folder counts.
         std::fs::create_dir(temp.path().join("@Test")).unwrap();
         let mut manifest = SyncManifest {
             entries: vec![nested("@Test")],
             ..manifest
         };
-        manifest.keep_nested_addons(temp.path());
+        manifest.place_addons(temp.path());
         assert_eq!(manifest.entries[0].local_path, Path::new("@Test/file"));
     }
 
@@ -780,6 +780,31 @@ mod reliability_tests {
             b"two"
         );
         assert!(reopened.read(Path::new(JOURNAL)).is_err());
+    }
+
+    #[test]
+    fn install_refuses_targets_outside_addons() {
+        for target in ["file", "@Test", "Core/file", "Core/@Test", "@Test/../file"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = Directory::open(temp.path()).unwrap();
+            let item = entry("file", b"data");
+            root.write_atomic(&staging_path(&item), b"data").unwrap();
+            let pending = [PendingFile {
+                target: target.into(),
+                staged: staging_path(&item),
+                size: item.size,
+                sha1: item.sha1.clone(),
+            }];
+            root.write_atomic(Path::new(JOURNAL), &serde_json::to_vec(&pending).unwrap())
+                .unwrap();
+            assert!(
+                matches!(
+                    recover_install(&root, &SyncControl::new()),
+                    Err(RepositoryError::UnsafePath(_))
+                ),
+                "{target}"
+            );
+        }
     }
 
     #[test]

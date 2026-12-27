@@ -252,6 +252,7 @@ mod tests {
             id: format!("path:/{folder}"),
             name: name.into(),
             folder: folder.into(),
+            subfolder: String::new(),
             path: format!("/{folder}"),
             source_kind: SourceKind::Custom,
             source_id: "test".into(),

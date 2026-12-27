@@ -122,9 +122,17 @@ fn autoconfig(port: u16) -> Vec<u8> {
 #[test]
 fn repository_is_added_checked_and_downloaded() {
     let temp = tempfile::tempdir().unwrap();
-    common::isolate(temp.path());
-    let target = temp.path().join("mods");
+    let settings = common::isolate(temp.path()).join("stepoff");
+    // The Arma 3 folder is where mods go by default.
+    let target = temp.path().join("Arma 3");
     fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(target.join("arma3_x64.exe"), "").unwrap();
+    fs::write(
+        settings.join("launcher.toml"),
+        format!("gameDirectory = {:?}\n", target.display().to_string()),
+    )
+    .unwrap();
     let body = autoconfig(serve(ftp));
     let http = serve(move |mut stream| {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -144,17 +152,15 @@ fn repository_is_added_checked_and_downloaded() {
     click(&mut harness, "Skip");
     click(&mut harness, "Repositories");
     click(&mut harness, "Add Repo");
-    for (label, value) in [
-        (
-            "Autoconfig URL",
-            format!("http://127.0.0.1:{http}/autoconfig"),
-        ),
-        ("Download folder", target.display().to_string()),
-    ] {
-        click(&mut harness, label);
-        harness.get_by_label(label).type_text(&value);
-        settle(&mut harness);
-    }
+    click(&mut harness, "Autoconfig URL");
+    harness
+        .get_by_label("Autoconfig URL")
+        .type_text(&format!("http://127.0.0.1:{http}/autoconfig"));
+    settle(&mut harness);
+    assert_eq!(
+        harness.get_by_label("Download folder").value(),
+        Some(target.display().to_string())
+    );
     shot(&mut harness, "repository-dialog");
     click(&mut harness, "Add");
     wait_for(&mut harness, "Check for Updates");
@@ -164,6 +170,20 @@ fn repository_is_added_checked_and_downloaded() {
     wait_for(&mut harness, download);
     shot(&mut harness, "repository-update");
     assert!(!target.join("@Bravo").exists(), "a check must not download");
+
+    // The second published modset, Unit, becomes an addon group,
+    // here before its addons are downloaded.
+    click(&mut harness, "Addons");
+    click(&mut harness, "Modsets");
+    shot(&mut harness, "modsets");
+    harness.get_all_by_label("Apply").nth(1).unwrap().click();
+    settle(&mut harness);
+    click(&mut harness, "Close");
+    let groups = stepoff::addon_groups::list().unwrap();
+    let unit = groups.iter().find(|group| group.name == "Unit").unwrap();
+    assert_eq!(unit.addon_ids.len(), 3);
+    assert_eq!(unit.addon_ids[2], "dlc:gm");
+    click(&mut harness, "Repositories");
 
     // Something the unit removed from its mod long ago.
     fs::create_dir_all(target.join("@Bravo")).unwrap();
@@ -179,7 +199,7 @@ fn repository_is_added_checked_and_downloaded() {
     shot(&mut harness, "repository-synced");
     assert_eq!(fs::read(target.join("@Bravo/file.pbo")).unwrap(), b"bravo");
     assert_eq!(
-        fs::read(target.join("@Alpha/addons/example.pbo")).unwrap(),
+        fs::read(target.join("collection/@Alpha/addons/example.pbo")).unwrap(),
         b"fixture data"
     );
 
@@ -200,20 +220,13 @@ fn repository_is_added_checked_and_downloaded() {
     assert!(harness.query_by_label("Add 1 from Repos").is_none());
     shot(&mut harness, "online-from-repo");
 
-    // The second published modset, Unit, becomes an addon group.
-    click(&mut harness, "Addons");
-    click(&mut harness, "Modsets");
-    shot(&mut harness, "modsets");
-    harness.get_all_by_label("Apply").nth(1).unwrap().click();
-    settle(&mut harness);
-    click(&mut harness, "Close");
+    // The group found its addons, one of them in the repository's subfolder.
     let groups = stepoff::addon_groups::list().unwrap();
     let unit = groups.iter().find(|group| group.name == "Unit").unwrap();
-    assert_eq!(unit.addon_ids.len(), 3);
-    assert_eq!(unit.addon_ids[2], "dlc:gm");
     let catalog = stepoff::sources::catalog().unwrap();
     for id in &unit.addon_ids[..2] {
         assert!(catalog.iter().any(|addon| addon.id == *id), "{id} unknown");
     }
+    click(&mut harness, "Addons");
     shot(&mut harness, "addons-synced");
 }

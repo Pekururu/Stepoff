@@ -5,7 +5,7 @@ use eframe::egui::{Align, Context, Rect, Ui, pos2, vec2};
 
 use super::{
     App, FolderTarget,
-    dialogs::{Dialog, RepositoryForm},
+    dialogs::Dialog,
     kit::{self, Font, rect},
     trail,
 };
@@ -64,7 +64,7 @@ impl App {
         let arma = self.game.clone();
         let found = arma.is_some();
         let mut skip = false;
-        let import = self.has_arma3sync;
+        let import = self.arma3sync.is_some();
         let shift = if import { 64.0 } else { 0.0 };
         let closed = kit::modal(ctx, "welcome", vec2(840.0, 440.0 + shift), |ui, area| {
             let left = self.trail_side(ui, area, if found { 2 } else { 1 });
@@ -138,7 +138,7 @@ impl App {
                 repository = repository.primary();
             }
             if repository.show(ui, place(56.0, 140.0)).clicked() {
-                self.dialog = Some(Dialog::Repository(RepositoryForm::default()));
+                self.open_repository_form();
             }
             if kit::button("Use Steam Workshop mods")
                 .enabled(found)

@@ -1115,6 +1115,66 @@ mod ftp_tests {
         )
     }
 
+    #[test]
+    fn installs_updates_where_arma3sync_put_the_addon() {
+        let (endpoint, ftp) = fixture_server(2, |path| match path {
+            "Unit/Core/@Test/addons/a.pbo" => b"new".to_vec(),
+            "Unit/Core/@Test/keys/b.bikey" => b"key".to_vec(),
+            _ => panic!("unexpected FTP request for {path}"),
+        });
+        let nested = |file: &str, contents: &[u8]| ManifestEntry {
+            remote_path: format!("Unit/Core/@Test/{file}").into(),
+            local_path: format!("@Test/{file}").into(),
+            addon_name: "@Test".into(),
+            addon_remote_root: "Unit/Core/@Test".into(),
+            size: contents.len() as u64,
+            compressed_size: 0,
+            sha1: Some(format!("{:x}", Sha1::digest(contents))),
+            compressed: false,
+        };
+        let mut manifest = SyncManifest {
+            summary: ManifestSummary {
+                directories: 5,
+                files: 2,
+                total_bytes: 6,
+                compressed_files: 0,
+                addon_roots: 1,
+                unhashed_files: 0,
+            },
+            entries: vec![
+                nested("addons/a.pbo", b"new"),
+                nested("keys/b.bikey", b"key"),
+            ],
+        };
+        let destination = tempfile::tempdir().unwrap();
+        let addon = destination.path().join("Unit/Core/@Test");
+        std::fs::create_dir_all(addon.join("addons")).unwrap();
+        std::fs::write(addon.join("addons/a.pbo"), b"old one").unwrap();
+        manifest.place_addons(destination.path());
+
+        let root = Directory::open(destination.path()).unwrap();
+        let control = SyncControl::new();
+        let selected = ["@Test".to_owned()];
+        let plan = || {
+            build_sync_plan_controlled(&manifest, &selected, &root, true, &control, &|_| {})
+                .unwrap()
+        };
+        assert_eq!(plan().operations.len(), 2);
+        // File by file, as the fixture server takes one connection at a time.
+        for _ in 0..2 {
+            let mut one = plan();
+            one.operations.truncate(1);
+            let path = destination.path();
+            download_and_install(&endpoint, &manifest, &one, path, &root, &control, &|_| {})
+                .unwrap();
+        }
+        assert_eq!(std::fs::read(addon.join("addons/a.pbo")).unwrap(), b"new");
+        assert_eq!(std::fs::read(addon.join("keys/b.bikey")).unwrap(), b"key");
+        assert!(!destination.path().join("@Test").exists(), "no second copy");
+        assert!(plan().operations.is_empty());
+        ftp.join().unwrap();
+    }
+
     #[tokio::test]
     async fn checks_then_installs_only_the_selected_addon() {
         use std::sync::atomic::{AtomicUsize, Ordering};

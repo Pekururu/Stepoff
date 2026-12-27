@@ -122,13 +122,17 @@ struct Scan {
 enum FolderTarget {
     Game,
     Source,
+    /// For the form that adds a repository.
     Repository,
+    /// For a saved repository, by ID.
+    Destination(String),
     Arma3Sync,
 }
 
 enum Event {
     Scanned(u64, Box<Result<Scan, String>>),
     Environment(Box<LauncherEnvironment>, Vec<String>),
+    Arma3Sync(PathBuf),
     Measured(u64, String, Measure),
     MeasureDone(u64),
     Launching(game_launch::LaunchStep),
@@ -204,7 +208,8 @@ pub struct App {
     painted: Instant,
     /// First start, and its explanation was not skipped.
     welcome: bool,
-    has_arma3sync: bool,
+    /// Where Arma3Sync keeps its settings, once found.
+    arma3sync: Option<PathBuf>,
     look: Look,
 }
 
@@ -275,7 +280,7 @@ impl App {
             #[cfg(windows)]
             painted: Instant::now(),
             welcome: false,
-            has_arma3sync: false,
+            arma3sync: None,
             look,
             config_error,
         };
@@ -290,7 +295,13 @@ impl App {
         match welcome::start() {
             welcome::Start::First => {
                 app.welcome = true;
-                app.has_arma3sync = crate::arma3sync::find().is_some();
+                // Looks at every drive, and one may have to spin up first.
+                let worker = app.worker.clone();
+                std::thread::spawn(move || {
+                    if let Some(folder) = crate::arma3sync::find() {
+                        worker.send(Event::Arma3Sync(folder));
+                    }
+                });
             }
             welcome::Start::Updated => app.dialog = Some(dialogs::Dialog::News),
             welcome::Start::Usual => {}
@@ -438,6 +449,7 @@ impl App {
                             self.dlc = scan.dlc;
                             self.blocker = scan.blocker;
                             self.game = scan.game;
+                            self.relink_addons();
                         }
                         Err(error) => self.report(Err(error)),
                     }
@@ -453,6 +465,7 @@ impl App {
                     self.options.environment = *environment;
                     self.allocators = allocators;
                 }
+                Event::Arma3Sync(folder) => self.arma3sync = Some(folder),
                 Event::Launching(step) => {
                     if let Some(launch) = &mut self.launch {
                         launch.step = step;
@@ -475,6 +488,7 @@ impl App {
                     let path = path.to_string_lossy().into_owned();
                     match target {
                         FolderTarget::Game => self.set_game_folder(Some(path)),
+                        FolderTarget::Destination(id) => self.move_repository(&id, path),
                         FolderTarget::Arma3Sync => self.open_import(Some(Path::new(&path))),
                         FolderTarget::Source => self.change_sources(sources::add(&path)),
                         FolderTarget::Repository => {

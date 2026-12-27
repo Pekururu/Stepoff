@@ -26,7 +26,7 @@ pub(super) struct ProfileForm {
 
 impl App {
     /// All profiles, with the active one brought up to date.
-    fn current_profiles(&self) -> LauncherProfiles {
+    pub(super) fn current_profiles(&self) -> LauncherProfiles {
         let mut profiles = self.profiles.clone();
         profiles.capture(&self.selection, &self.options.settings);
         profiles
@@ -79,7 +79,7 @@ impl App {
         self.save_profiles(profiles);
     }
 
-    fn save_profiles(&mut self, profiles: LauncherProfiles) {
+    pub(super) fn save_profiles(&mut self, profiles: LauncherProfiles) {
         if !self.may_save() {
             return;
         }

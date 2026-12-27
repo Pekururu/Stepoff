@@ -72,10 +72,7 @@ fn recover_install_reporting(
     let pending: Vec<PendingFile> = serde_json::from_reader(file)
         .map_err(|error| RepositoryError::Sync(format!("invalid install journal: {error}")))?;
     for (index, entry) in pending.iter().enumerate() {
-        let first = entry.target.components().next();
-        if !matches!(first, Some(Component::Normal(name)) if name.to_string_lossy().starts_with('@'))
-            || !entry.staged.starts_with(".armasync/staging")
-        {
+        if !inside_addon(&entry.target) || !entry.staged.starts_with(".armasync/staging") {
             return Err(RepositoryError::UnsafePath(
                 entry.target.display().to_string(),
             ));
