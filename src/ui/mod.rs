@@ -740,9 +740,6 @@ impl App {
             if ui.button("What's new").clicked() {
                 self.dialog = Some(dialogs::Dialog::News);
             }
-            if ui.button("Import from Arma3Sync").clicked() {
-                self.open_import(None);
-            }
             ui.separator();
             for (keys, action) in [
                 ("Ctrl+K", "Search and jump"),
@@ -894,6 +891,9 @@ impl App {
         }
         if ui.button("Rescan addons").clicked() {
             self.scan();
+        }
+        if ui.button("Import from Arma3Sync").clicked() {
+            self.open_import(None);
         }
         if ui.button("Look and Feel").clicked() {
             self.open_look();

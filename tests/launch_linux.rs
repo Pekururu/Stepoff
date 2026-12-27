@@ -158,7 +158,7 @@ fn legacy_config_and_proton_launch() {
     let outcome = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "legacy_config_and_proton_launch"])
         .env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("new-config"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("PATH", &tools)
         .env("STEPOFF_LAUNCH_FIXTURE", "1")
         .env("ARMASYNC_FIXTURE_ARGUMENTS", &capture)

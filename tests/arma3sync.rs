@@ -4,40 +4,10 @@ mod common;
 
 use std::{fs, path::Path};
 
-use common::{click, shot, start, wait_for};
-use egui_kittest::kittest::Queryable;
 use stepoff::{
     addon_groups, arma3sync, launch_selection, launcher_options, launcher_profiles,
     repository_store, sources,
 };
-
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
-/// Every file with its content, to show that nothing was changed.
-fn snapshot(folder: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(folder).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            files.extend(snapshot(&path));
-        } else {
-            files.push((path.display().to_string(), fs::read(&path).unwrap()));
-        }
-    }
-    files.sort();
-    files
-}
 
 #[test]
 fn imports_both_versions() {
@@ -135,27 +105,67 @@ fn imports_both_versions() {
     }
 
     #[cfg(windows)]
-    from_the_first_start(&fixtures);
+    first_start::imports(&fixtures);
 }
 
+/// Stepoff only looks for an installation on Windows.
 #[cfg(windows)]
-fn from_the_first_start(fixtures: &Path) {
-    let temp = tempfile::tempdir().unwrap();
-    common::isolate(temp.path());
-    let old = temp.path().join("roaming/Arma3Sync");
-    copy(&fixtures.join("fork"), &old);
-    let before = snapshot(&old);
+mod first_start {
+    use std::{fs, path::Path};
 
-    let mut app = start();
-    shot(&mut app, "first-start-arma3sync");
-    click(&mut app, "Import");
-    app.get_by_label("Profiles: Main, Zeus");
-    shot(&mut app, "import-found");
-    click(&mut app, "Import");
-    wait_for(&mut app, "Added 2 profiles");
-    shot(&mut app, "import-done");
-    click(&mut app, "Close");
-    assert!(app.query_by_label("Skip").is_none(), "first start is over");
-    shot(&mut app, "import-after");
-    assert_eq!(snapshot(&old), before, "Arma3Sync's files changed");
+    use egui_kittest::kittest::Queryable;
+
+    use crate::common::{self, click, shot, start, wait_for};
+
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// Every file with its content, to show that nothing was changed.
+    fn snapshot(folder: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(snapshot(&path));
+            } else {
+                files.push((path.display().to_string(), fs::read(&path).unwrap()));
+            }
+        }
+        files.sort();
+        files
+    }
+
+    pub fn imports(fixtures: &Path) {
+        let temp = tempfile::tempdir().unwrap();
+        common::isolate(temp.path());
+        let old = temp.path().join("roaming/Arma3Sync");
+        copy(&fixtures.join("fork"), &old);
+        let before = snapshot(&old);
+
+        let mut app = start();
+        shot(&mut app, "first-start-arma3sync");
+        click(&mut app, "Import");
+        app.get_by_label("Profiles: Main, Zeus");
+        shot(&mut app, "import-found");
+        click(&mut app, "Import");
+        wait_for(&mut app, "Added 2 profiles");
+        shot(&mut app, "import-done");
+        click(&mut app, "Close");
+        assert!(app.query_by_label("Skip").is_none(), "first start is over");
+        shot(&mut app, "import-after");
+        click(&mut app, "Tools");
+        click(&mut app, "Import from Arma3Sync");
+        app.get_by_label("Profiles: Main, Zeus");
+        assert_eq!(snapshot(&old), before, "Arma3Sync's files changed");
+    }
 }
