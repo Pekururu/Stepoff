@@ -1,4 +1,4 @@
-//! Design tokens and painted components from `stepoff.figcraft`.
+//! Design tokens and painted components.
 //! Screens place these at explicit rects, matching the design's pixel grid.
 
 use eframe::egui::{

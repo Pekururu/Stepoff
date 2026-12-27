@@ -546,8 +546,8 @@ port = 2302
     #[test]
     fn hides_companion_profile_files_and_decodes_names() {
         assert_eq!(
-            profile_name(Path::new("Pek%20Lowlands.Arma3Profile")).as_deref(),
-            Some("Pek Lowlands")
+            profile_name(Path::new("Test%20Player.Arma3Profile")).as_deref(),
+            Some("Test Player")
         );
         assert!(profile_name(Path::new("steamuser.vars.Arma3Profile")).is_none());
         assert!(profile_name(Path::new("steamuser.3den.Arma3Profile")).is_none());

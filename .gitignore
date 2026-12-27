@@ -1,3 +1,15 @@
-/target
-/dist
-/old projects/
+# Local workspace and build output
+/.workspace/
+/target/
+/dist/
+
+# Logs, caches and editor files
+*.log
+*.rpt
+*.tmp
+*.bak
+__pycache__/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

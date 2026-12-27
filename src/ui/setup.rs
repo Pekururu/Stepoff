@@ -1,6 +1,6 @@
-//! The installer and uninstaller windows, from the "Installer" page of
-//! `stepoff.figcraft`. Inno Setup (`packaging/windows.iss`) does the actual
-//! work, silently; this only asks, shows progress and reports the result.
+//! The installer and uninstaller windows. Inno Setup (`packaging/windows.iss`)
+//! does the actual work, silently; this only asks, shows progress and reports
+//! the result.
 use std::{
     ffi::{OsStr, OsString},
     fs, io,
