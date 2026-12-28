@@ -34,13 +34,12 @@ Stepoff asks GitHub for a newer version when it starts. If there is one, press *
 
 Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / Steam Deck. You need Arma 3 on Steam (launched once through Proton) and `protontricks` (native package or Flatpak).
 
-- **Tarball with user installer (recommended, no `sudo` needed):**
-  Download `stepoff-linux-x86_64.tar.gz` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest), then run:
+- **Quick install / update (one line, no `sudo` needed):**
   ```bash
-  tar -xzf stepoff-linux-x86_64.tar.gz
-  cd stepoff-linux-x86_64
-  ./install.sh
+  curl -fsSL https://raw.githubusercontent.com/Pekururu/Stepoff/main/install.sh | bash
   ```
+  Downloads the latest release, verifies its SHA-256 checksum, and installs Stepoff to `~/.local/bin` with a desktop entry. Re-run the same command to update.
+- **Manual tarball:** Download `stepoff-linux-x86_64.tar.gz` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest), unpack it, and run `./install.sh`.
 - **Portable AppImage:** Download `stepoff-linux-x86_64.AppImage`, run `chmod +x stepoff-linux-x86_64.AppImage`, and launch it directly.
 
 Stepoff checks GitHub for newer releases on startup and opens the release page when an update is available. You can turn this off under **Launcher Options**.
