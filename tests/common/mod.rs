@@ -105,7 +105,8 @@ pub fn shot(harness: &mut Harness<App>, name: &str) {
 pub fn wait_for(harness: &mut Harness<'static, App>, label: &str) {
     let start = Instant::now();
     while harness.query_by_label(label).is_none() {
-        if start.elapsed().as_secs() >= 15 {
+        // A failing download is retried for 15 seconds before it is reported.
+        if start.elapsed().as_secs() >= 30 {
             shot(harness, "timeout");
             panic!("never saw {label}");
         }
