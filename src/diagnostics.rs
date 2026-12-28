@@ -45,7 +45,28 @@ pub fn report() -> DiagnosticReport {
             .map(|item| display(&item.prefix_directory))
             .unwrap_or_default(),
     ));
-    checks.push(command_check("protontricks-launch", "Launch tool"));
+    checks.push(protontricks_check());
+    if crate::protontricks::detect_launch() == Some(crate::protontricks::Backend::Flatpak)
+        && let Some(item) = installation.as_ref()
+        && crate::protontricks::is_external_mount(&item.prefix_directory)
+    {
+        let mount = item
+            .prefix_directory
+            .ancestors()
+            .nth(2)
+            .unwrap_or(&item.prefix_directory);
+        checks.push(DiagnosticCheck {
+            id: "flatpak-storage".into(),
+            label: "Flatpak storage access".into(),
+            status: DiagnosticStatus::Warning,
+            summary: "External drive detected".into(),
+            detail: format!(
+                "If launching fails on a secondary drive or SD card, run: flatpak override --user --filesystem={} {}",
+                mount.display(),
+                crate::protontricks::FLATPAK_APP_ID
+            ),
+        });
+    }
     checks.push(vulkan_check());
     checks.push(simple_check(
         "audio",
@@ -103,7 +124,7 @@ pub fn report() -> DiagnosticReport {
         },
         detail: voice
             .teamspeak_executable
-            .unwrap_or_else(|| "ACRE2 and TFAR need it in Arma's prefix.".into()),
+            .unwrap_or_else(|| "TFAR, ACRE2, and TRE need it in Arma's prefix.".into()),
     });
     if let Some(item) = installation.as_ref() {
         checks.push(space_check(&item.game_directory));
@@ -464,20 +485,43 @@ fn space_check(path: &Path) -> DiagnosticCheck {
     }
 }
 
-fn command_check(command: &str, label: &str) -> DiagnosticCheck {
-    let found = std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|path| path.join(command))
-            .find(|path| path.is_file())
-    });
-    simple_check(
-        command,
-        label,
-        found.is_some(),
-        "Installed",
-        "Not installed",
-        found.as_ref().map(|path| display(path)).unwrap_or_default(),
-    )
+fn protontricks_check() -> DiagnosticCheck {
+    match crate::protontricks::detect_launch() {
+        Some(crate::protontricks::Backend::Native) => {
+            let found = std::env::var_os("PATH").and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|path| path.join("protontricks-launch"))
+                    .find(|path| path.is_file())
+            });
+            DiagnosticCheck {
+                id: "protontricks-launch".into(),
+                label: "Launch tool".into(),
+                status: DiagnosticStatus::Pass,
+                summary: "Installed".into(),
+                detail: found
+                    .as_ref()
+                    .map(|path| display(path))
+                    .unwrap_or_else(|| "protontricks-launch".into()),
+            }
+        }
+        Some(crate::protontricks::Backend::Flatpak) => DiagnosticCheck {
+            id: "protontricks-launch".into(),
+            label: "Launch tool".into(),
+            status: DiagnosticStatus::Pass,
+            summary: "Installed (Flatpak)".into(),
+            detail: format!(
+                "flatpak run --command=protontricks-launch {}",
+                crate::protontricks::FLATPAK_APP_ID
+            ),
+        },
+        None => DiagnosticCheck {
+            id: "protontricks-launch".into(),
+            label: "Launch tool".into(),
+            status: DiagnosticStatus::Fail,
+            summary: "Not installed".into(),
+            detail: String::new(),
+        },
+    }
 }
 fn simple_check(
     id: &str,
@@ -590,15 +634,18 @@ pub fn host_dependencies() -> Vec<HostDependency> {
             "steam",
             "Steam",
             "installing and launching Arma 3 with Proton",
-            on_path("steam") || crate::steam::discover_arma().is_some(),
-            "Install Steam from your distribution's repositories.",
+            on_path("steam")
+                || crate::protontricks::flatpak_installed(crate::protontricks::FLATPAK_STEAM_ID)
+                || crate::steam::discover_arma().is_some(),
+            "Install Steam from your distribution's repositories or via Flathub.",
         ),
         dep(
             "protontricks",
             "protontricks",
             "starting Arma and TeamSpeak",
-            on_path("protontricks") && on_path("protontricks-launch"),
-            "Install the protontricks package (or `pipx install protontricks`); the Flatpak build is not sufficient.",
+            crate::protontricks::detect_launch().is_some()
+                && crate::protontricks::detect_winetricks().is_some(),
+            "Install protontricks (`pacman -S protontricks` on Arch/CachyOS, your distro's package, or `flatpak install flathub com.github.Matoking.protontricks` on Steam Deck/Flatpak).",
         ),
         dep(
             "wireplumber",

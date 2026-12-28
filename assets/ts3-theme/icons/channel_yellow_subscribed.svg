@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="32" viewBox="0 0 32 32">
+  <title>channel_yellow_subscribed</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M6 6.5 L26 6.5 C27.381 6.5 28.5 7.619 28.5 9 L28.5 23 C28.5 24.381 27.381 25.5 26 25.5 L6 25.5 C4.619 25.5 3.5 24.381 3.5 23 L3.5 9 C3.5 7.619 4.619 6.5 6 6.5 Z" fill="#212425" stroke="#b0b3b3" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M6.7 8.5 L7.5 8.5 C8.163 8.5 8.7 9.037 8.7 9.7 L8.7 22.3 C8.7 22.963 8.163 23.5 7.5 23.5 L6.7 23.5 C6.037 23.5 5.5 22.963 5.5 22.3 L5.5 9.7 C5.5 9.037 6.037 8.5 6.7 8.5 Z" fill="#ffb547"/>
+    <line x1="12" y1="13" x2="17.5" y2="13" fill="none" stroke="#b0b3b3" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="12" y1="18.5" x2="15.5" y2="18.5" fill="none" stroke="#6d7172" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M21 15.5 L25 15.5 C25.552 15.5 26 15.948 26 16.5 L26 20 C26 20.552 25.552 21 25 21 L21 21 C20.448 21 20 20.552 20 20 L20 16.5 C20 15.948 20.448 15.5 21 15.5 Z" fill="#ffb547"/>
+    <polyline points="21.3,15.5 21.3,12.8 23,11.8 24.7,12.8 24.7,15.5" fill="none" stroke="#ffb547" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="25.5" cy="8.5" r="3.2" fill="#4fe8b6" stroke="#141718" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

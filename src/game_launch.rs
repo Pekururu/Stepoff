@@ -9,10 +9,12 @@ use std::time::Duration;
 use crate::model::{LaunchAddonInput, LaunchAddonKind, ProcessLaunchResult};
 
 pub const GAME: &str = "arma3_x64.exe";
+#[cfg(windows)]
 const BATTLEYE: &str = "arma3battleye.exe";
 
+#[cfg(windows)]
 fn uses_battleye(settings: &crate::launcher_options::LauncherSettings) -> bool {
-    cfg!(windows) && settings.battleye
+    settings.battleye
 }
 
 pub fn ready() -> Result<crate::steam::ArmaInstallation, String> {
@@ -29,8 +31,8 @@ pub fn ready() -> Result<crate::steam::ArmaInstallation, String> {
         return Err("Launch Arma once before using the launcher".into());
     }
     #[cfg(target_os = "linux")]
-    if !command_exists("protontricks-launch") {
-        return Err("protontricks-launch is not installed".into());
+    if crate::protontricks::detect_launch().is_none() {
+        return Err("protontricks is not installed".into());
     }
     Ok(installation)
 }
@@ -52,15 +54,20 @@ pub fn launch(
     on_step(LaunchStep::Mods);
     let settings = crate::launcher_options::load()?;
     let installation = ready()?;
+    #[cfg(windows)]
     let battleye = uses_battleye(&settings);
+    #[cfg(windows)]
     let executable = installation
         .game_directory
         .join(if battleye { BATTLEYE } else { GAME });
+    #[cfg(windows)]
     if battleye && !executable.is_file() {
         return Err(format!(
             "{BATTLEYE} was not found. Verify Arma's files in Steam, or pick the version without BattlEye."
         ));
     }
+    #[cfg(not(windows))]
+    let executable = installation.game_directory.join(GAME);
 
     let allowed_mods: HashSet<PathBuf> = crate::sources::catalog()
         .unwrap_or_default()
@@ -74,6 +81,8 @@ pub fn launch(
         .map(|dlc| dlc.handle)
         .collect();
     let mut ordered = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut mod_paths = Vec::new();
     for addon in addons {
         match addon.kind {
             LaunchAddonKind::Mod => {
@@ -85,6 +94,8 @@ pub fn launch(
                         addon.value
                     ));
                 }
+                #[cfg(target_os = "linux")]
+                mod_paths.push(requested.clone());
                 ordered.push(launch_mod_path(&requested));
             }
             LaunchAddonKind::Dlc => {
@@ -106,7 +117,7 @@ pub fn launch(
     crate::display_mode::apply(&settings, &installation)?;
     on_step(LaunchStep::Steam);
     #[cfg(target_os = "linux")]
-    ensure_steam_running()?;
+    ensure_steam_running(&installation)?;
     #[cfg(windows)]
     // Starting Steam again while it runs would bring up its window.
     if !process_running("steam.exe")
@@ -129,9 +140,9 @@ pub fn launch(
     // Proton as Steam sets it up for Arma, without Steam's launch options.
     #[cfg(target_os = "linux")]
     let mut command = {
-        let mut command = crate::process::host_command("protontricks-launch");
-        command.args(["--appid", "107410"]).arg(&executable);
-        command
+        let mut ro_paths: Vec<&Path> = mod_paths.iter().map(PathBuf::as_path).collect();
+        ro_paths.push(&installation.game_directory);
+        crate::protontricks::launch_command("107410", &executable, &ro_paths)?
     };
     #[cfg(windows)]
     let mut command = {
@@ -149,9 +160,13 @@ pub fn launch(
         .spawn()
         .map_err(|error| error.to_string())?;
     std::thread::sleep(Duration::from_millis(1500));
+    #[cfg(windows)]
+    let handoff_ok = |status: std::process::ExitStatus| battleye && status.success();
+    #[cfg(not(windows))]
+    let handoff_ok = |_status: std::process::ExitStatus| false;
     // BattlEye's starter hands over to the game and may be done by now.
     if let Some(status) = child.try_wait().map_err(|error| error.to_string())?
-        && !(battleye && status.success())
+        && !handoff_ok(status)
     {
         return Err(format!(
             "Arma exited during startup with {status}. See {}",
@@ -183,6 +198,7 @@ fn launch_arguments(
     hide_password: bool,
 ) -> Result<Vec<String>, String> {
     let mut arguments = crate::launcher_options::arguments(settings);
+    #[cfg(windows)]
     if uses_battleye(settings) {
         // Update BattlEye, then start the game with everything that follows.
         arguments.splice(0..0, ["2".into(), "1".into()]);
@@ -242,11 +258,19 @@ pub fn command_preview(
         selection.player_profile.as_deref(),
         true,
     )?;
-    let mut executable = view.environment.executable.clone();
+    #[cfg(windows)]
+    let mut executable = view
+        .environment
+        .executable
+        .as_deref()
+        .map(clean_windows_path);
+    #[cfg(not(windows))]
+    let executable = view.environment.executable.clone();
+    #[cfg(windows)]
     if uses_battleye(&view.settings) {
         executable = executable.map(|path| {
             let path = std::path::Path::new(&path).with_file_name(BATTLEYE);
-            path.to_string_lossy().into_owned()
+            clean_windows_path(&path.to_string_lossy())
         });
     }
     Ok(crate::launcher_options::format_command(
@@ -262,21 +286,38 @@ fn launch_mod_path(path: &std::path::Path) -> String {
 
 #[cfg(windows)]
 fn launch_mod_path(path: &std::path::Path) -> String {
-    let path = path.to_string_lossy();
+    clean_windows_path(&path.to_string_lossy())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn clean_windows_path(path: &str) -> String {
     if let Some(network) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{network}")
+        format!(r"\\{}", network.replace('/', r"\"))
     } else {
-        path.trim_start_matches(r"\\?\").to_owned()
+        path.trim_start_matches(r"\\?\").replace('/', r"\")
     }
 }
 
 #[cfg(target_os = "linux")]
-fn ensure_steam_running() -> Result<(), String> {
+fn ensure_steam_running(installation: &crate::steam::ArmaInstallation) -> Result<(), String> {
     if process_running("steam") {
         return Ok(());
     }
-    crate::process::host_command("steam")
-        .arg("-silent")
+    let prefer_flatpak = crate::steam::is_flatpak_installation(installation)
+        && crate::protontricks::flatpak_installed(crate::protontricks::FLATPAK_STEAM_ID);
+    let mut command = if prefer_flatpak
+        || (!crate::protontricks::command_exists("steam")
+            && crate::protontricks::flatpak_installed(crate::protontricks::FLATPAK_STEAM_ID))
+    {
+        let mut command = crate::process::host_command("flatpak");
+        command.args(["run", crate::protontricks::FLATPAK_STEAM_ID, "-silent"]);
+        command
+    } else {
+        let mut command = crate::process::host_command("steam");
+        command.arg("-silent");
+        command
+    };
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -325,11 +366,6 @@ pub(crate) fn process_running(name: &str) -> bool {
                 .to_ascii_lowercase()
                 .contains(&format!("\"{}\"", name.to_ascii_lowercase()))
         })
-}
-#[cfg(target_os = "linux")]
-fn command_exists(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|path| path.join(name).is_file()))
 }
 #[cfg(target_os = "linux")]
 fn wine_path(path: &Path) -> String {
@@ -396,6 +432,52 @@ mod argument_tests {
         assert!(preview.iter().any(|arg| arg == "-mod=@alpha;@bravo"));
         assert!(preview.iter().any(|arg| arg == "-password=••••"));
         assert!(!preview.iter().any(|arg| arg.contains("fixture-secret")));
+    }
+
+    #[test]
+    fn cleans_windows_paths_with_mixed_slashes_and_bang_folders() {
+        assert_eq!(
+            clean_windows_path(r"d:/program files/steam\steamapps/common\Arma 3\arma3_x64.exe"),
+            r"d:\program files\steam\steamapps\common\Arma 3\arma3_x64.exe"
+        );
+        assert_eq!(
+            clean_windows_path(r"\\?\D:\!something\@ace"),
+            r"D:\!something\@ace"
+        );
+        assert_eq!(
+            clean_windows_path(r"\\?\UNC\server/share\!LT_MODS\@mod"),
+            r"\\server\share\!LT_MODS\@mod"
+        );
+    }
+
+    #[test]
+    fn command_preview_preserves_bang_folder_slashes() {
+        let view = crate::model::LauncherOptionsView {
+            settings: LauncherSettings::default(),
+            environment: crate::model::LauncherEnvironment {
+                game_directory: Some("/games/Arma 3".into()),
+                executable: Some("/games/Arma 3/arma3_x64.exe".into()),
+                prefix_directory: None,
+                selected_proton: None,
+                profiles: Vec::new(),
+            },
+            arguments: Vec::new(),
+            command_preview: String::new(),
+        };
+        let addons = [LaunchAddonInput {
+            kind: LaunchAddonKind::Mod,
+            value: "/mods/!something/@ace".into(),
+        }];
+        let preview = command_preview(
+            &view,
+            &addons,
+            &crate::launch_selection::LaunchSelection::default(),
+        )
+        .unwrap();
+        assert!(
+            preview.contains(r"\!something\@ace"),
+            "unexpected command preview: {preview}"
+        );
     }
 }
 

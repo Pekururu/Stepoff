@@ -1,0 +1,249 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "Could not read version from Cargo.toml" >&2
+            exit 1
+          fi
+          tag="v${version}"
+          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF_NAME}" != "${tag}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version} (expected ${tag})" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Build Windows installer
+    needs: verify
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) {
+              $iscc = $candidate
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+          & $iscc packaging\windows.iss
+          if (-not (Test-Path "dist\stepoff-windows-x86_64-setup.exe")) {
+            throw "Expected dist\stepoff-windows-x86_64-setup.exe to be created"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/stepoff-windows-x86_64-setup.exe
+          if-no-files-found: error
+
+  linux:
+    name: Build Linux packages
+    needs: verify
+    # Ubuntu 22.04 targets glibc 2.35 so the binary runs across Arch/CachyOS,
+    # SteamOS/Steam Deck, Ubuntu 22.04+, Debian 12+, and Fedora.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            mesa-vulkan-drivers \
+            libgl1-mesa-dri \
+            libegl1 \
+            libxkbcommon-x11-0 \
+            xvfb \
+            zstd \
+            desktop-file-utils
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+      - name: Build release binary
+        run: |
+          cargo build --release --locked
+          strip target/release/stepoff
+      - name: Package Linux tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          desktop-file-validate packaging/linux/stepoff.desktop
+          bash -n packaging/linux/install.sh
+          bash -n packaging/linux/uninstall.sh
+
+          stage="dist/stepoff-linux-x86_64"
+          rm -rf "$stage"
+          mkdir -p "$stage/licenses"
+          install -m 755 target/release/stepoff "$stage/stepoff"
+          install -m 755 packaging/linux/install.sh "$stage/install.sh"
+          install -m 755 packaging/linux/uninstall.sh "$stage/uninstall.sh"
+          install -m 644 packaging/linux/stepoff.desktop "$stage/stepoff.desktop"
+          install -m 644 assets/logo/stepoff-256.png "$stage/stepoff.png"
+          install -m 644 LICENSE "$stage/LICENSE"
+          install -m 644 assets/fonts/*-OFL.txt "$stage/licenses/"
+
+          # Smoke-test install.sh and uninstall.sh against a temporary HOME.
+          tmp_home="$(mktemp -d)"
+          env -u XDG_DATA_HOME -u XDG_BIN_HOME HOME="$tmp_home" "$stage/install.sh"
+          test -x "$tmp_home/.local/bin/stepoff"
+          test -f "$tmp_home/.local/share/applications/stepoff.desktop"
+          test -f "$tmp_home/.local/share/icons/hicolor/256x256/apps/stepoff.png"
+          env -u XDG_DATA_HOME -u XDG_BIN_HOME HOME="$tmp_home" "$stage/uninstall.sh"
+          test ! -e "$tmp_home/.local/bin/stepoff"
+          rm -rf "$tmp_home"
+
+          tar -C dist -czf dist/stepoff-linux-x86_64.tar.gz stepoff-linux-x86_64
+      - name: Package Linux AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          appdir="dist/Stepoff.AppDir"
+          rm -rf "$appdir"
+          mkdir -p \
+            "$appdir/usr/bin" \
+            "$appdir/usr/share/applications" \
+            "$appdir/usr/share/icons/hicolor/256x256/apps" \
+            "$appdir/usr/share/licenses/stepoff"
+
+          install -m 755 target/release/stepoff "$appdir/usr/bin/stepoff"
+          install -m 644 packaging/linux/stepoff.desktop "$appdir/stepoff.desktop"
+          install -m 644 packaging/linux/stepoff.desktop "$appdir/usr/share/applications/stepoff.desktop"
+          install -m 644 assets/logo/stepoff-256.png "$appdir/stepoff.png"
+          install -m 644 assets/logo/stepoff-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/stepoff.png"
+          ln -sf stepoff.png "$appdir/.DirIcon"
+          install -m 644 LICENSE "$appdir/usr/share/licenses/stepoff/LICENSE"
+          install -m 644 assets/fonts/*-OFL.txt "$appdir/usr/share/licenses/stepoff/"
+
+          cat > "$appdir/AppRun" <<'EOF'
+          #!/usr/bin/env sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/stepoff" "$@"
+          EOF
+          chmod 755 "$appdir/AppRun"
+
+          curl -fsSL \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run \
+            "$appdir" dist/stepoff-linux-x86_64.AppImage
+          chmod 755 dist/stepoff-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/stepoff-linux-x86_64.tar.gz
+            dist/stepoff-linux-x86_64.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Create draft GitHub Release
+    needs: [verify, windows, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.verify.outputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: release-assets
+      - name: Generate checksums and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum stepoff-* > SHA256SUMS.txt
+          )
+
+          {
+            echo "## What's new in ${VERSION}"
+            echo
+            while IFS=':' read -r title detail; do
+              [ -z "$title" ] && continue
+              detail="${detail# }"
+              echo "- **${title}.** ${detail}"
+            done < packaging/whats-new.txt
+          } > release-notes.md
+          cat >> release-notes.md <<EOF
+
+          ## Windows
+
+          - **Updating from 0.2.0 or newer:** Start Stepoff and press **Update to ${VERSION}** at the bottom of the window. Your settings are kept.
+          - **Fresh install:** Download \`stepoff-windows-x86_64-setup.exe\` below and run it (no admin rights required). Because the installer is unsigned, Windows may show a SmartScreen warning — choose **More info > Run anyway**.
+
+          ## Linux (Initial Release)
+
+          Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / Steam Deck. Requires Arma 3 on Steam (launched once through Proton) and \`protontricks\` (native package or Flatpak).
+
+          - **Recommended (tarball with user installer):**
+            \`\`\`bash
+            tar -xzf stepoff-linux-x86_64.tar.gz
+            cd stepoff-linux-x86_64
+            ./install.sh
+            \`\`\`
+          - **Portable AppImage:** Download \`stepoff-linux-x86_64.AppImage\`, mark it executable (\`chmod +x stepoff-linux-x86_64.AppImage\`), and run it.
+          EOF
+      - name: Create or update draft release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --draft --title "Stepoff ${VERSION}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" \
+              --draft \
+              --title "Stepoff ${VERSION}" \
+              --notes-file release-notes.md \
+              release-assets/*
+          fi

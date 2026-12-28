@@ -50,6 +50,8 @@ fn run(
         viewport.with_resizable(false)
     };
     let options = eframe::NativeOptions {
+        #[cfg(target_os = "linux")]
+        vsync: false,
         #[cfg(windows)]
         renderer: eframe::Renderer::Wgpu,
         // Windows waits for a repaint at every step of a window drag. Waiting for

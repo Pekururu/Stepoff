@@ -901,7 +901,7 @@ impl App {
         let folder = plain_path(&saved.destination);
         let place = rect(left + 80.0, top + 86.0, card.width() - 120.0, 16.0);
         let font = Font::Regular.id(10.5);
-        kit::text(ui, place, folder, font, kit::colors().muted, Align::Min);
+        kit::text(ui, place, &folder, font, kit::colors().muted, Align::Min);
 
         let (state, color) = if working {
             ("WORKING", kit::colors().accent)
@@ -1125,6 +1125,15 @@ impl App {
         }
         ui.add_enabled_ui(!working, |ui| {
             ui.menu_button("Content to sync", |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                let labels = std::iter::once("All addons")
+                    .chain(modsets.iter().map(String::as_str))
+                    .chain(
+                        modsets
+                            .is_empty()
+                            .then_some("Check the repository to load its modsets"),
+                    );
+                ui.set_min_width(super::addons::submenu_width(ui, labels));
                 let mut picked = None;
                 if ui
                     .selectable_label(saved.modset.is_none(), "All addons")

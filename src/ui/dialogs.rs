@@ -76,13 +76,13 @@ pub(super) struct RepositoryForm {
 }
 
 pub(super) enum Confirm {
-    Group(String),
+    Groups(Vec<String>),
     Server(String),
     Repository(String),
     Source(String),
     Profile(String),
     #[cfg(target_os = "linux")]
-    Linux(super::linux::Change),
+    Linux(super::external_apps::Change),
 }
 
 #[derive(Default)]
@@ -440,16 +440,25 @@ impl App {
 
     fn confirm_dialog(&mut self, ctx: &Context, confirm: Confirm) -> Option<Dialog> {
         let (title, body) = match &confirm {
-            Confirm::Group(id) => (
-                "Delete group?",
-                format!(
-                    "{} will be deleted. The addons stay on disk.",
-                    self.groups
-                        .iter()
-                        .find(|group| group.id == *id)
-                        .map_or("This group", |group| &group.name)
+            Confirm::Groups(ids) => match ids.as_slice() {
+                [id] => (
+                    "Delete group?",
+                    format!(
+                        "{} will be deleted. The addons stay on disk.",
+                        self.groups
+                            .iter()
+                            .find(|group| group.id == *id)
+                            .map_or("This group", |group| &group.name)
+                    ),
                 ),
-            ),
+                many => (
+                    "Delete groups?",
+                    format!(
+                        "{} will be deleted. The addons stay on disk.",
+                        kit::count(many.len(), "group")
+                    ),
+                ),
+            },
             Confirm::Server(id) => (
                 "Delete server?",
                 format!(
@@ -513,13 +522,16 @@ impl App {
         });
         if matches!(answer, Answer::Accept) {
             match confirm {
-                Confirm::Group(id) => {
+                Confirm::Groups(ids) => {
                     let mut groups = self.groups.clone();
-                    groups.retain(|group| group.id != id);
+                    groups.retain(|group| !ids.contains(&group.id));
                     self.save_groups(groups);
                     let mut selection = self.selection.clone();
-                    selection.set_active(&id, false);
+                    for id in &ids {
+                        selection.set_active(id, false);
+                    }
                     self.save_selection(selection);
+                    self.addons.prune_group_selection(&self.groups);
                 }
                 Confirm::Server(id) => {
                     let mut settings = self.options.settings.clone();

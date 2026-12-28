@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="32" viewBox="0 0 32 32">
+  <title>server_green</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M6 4.5 L26 4.5 C27.105 4.5 28 5.395 28 6.5 L28 12 C28 13.105 27.105 14 26 14 L6 14 C4.895 14 4 13.105 4 12 L4 6.5 C4 5.395 4.895 4.5 6 4.5 Z" fill="#212425" stroke="#b0b3b3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M6 18 L26 18 C27.105 18 28 18.895 28 20 L28 25.5 C28 26.605 27.105 27.5 26 27.5 L6 27.5 C4.895 27.5 4 26.605 4 25.5 L4 20 C4 18.895 4.895 18 6 18 Z" fill="#212425" stroke="#b0b3b3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="9.2" cy="9.25" r="1.8" fill="#4fe8b6"/>
+    <circle cx="9.2" cy="22.75" r="1.8" fill="#4fe8b6"/>
+    <line x1="15" y1="9.25" x2="23.5" y2="9.25" fill="none" stroke="#6d7172" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="15" y1="22.75" x2="23.5" y2="22.75" fill="none" stroke="#6d7172" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

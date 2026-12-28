@@ -46,6 +46,9 @@ const BEHAVIOR: &[Flag] = &[
     ("Check for Stepoff updates", "", |s| {
         &mut s.check_for_updates
     }),
+    ("Start TeamSpeak with Arma", "", |s| {
+        &mut s.launch_teamspeak_with_arma
+    }),
 ];
 
 impl App {
@@ -88,17 +91,15 @@ impl App {
         let path = rect(left, top + 88.0, end - left, 36.0);
         kit::fill(ui, path, kit::colors().input);
         let executable = self.options.environment.executable.as_deref();
+        let display_path = executable.map(plain_path);
         kit::text(
             ui,
             path.shrink2(egui::vec2(12.0, 0.0)),
-            executable.map_or(
-                if self.scanning {
-                    "Looking for Arma 3…"
-                } else {
-                    "Not found. Browse to your Arma 3 folder."
-                },
-                plain_path,
-            ),
+            display_path.as_deref().unwrap_or(if self.scanning {
+                "Looking for Arma 3…"
+            } else {
+                "Not found. Browse to your Arma 3 folder."
+            }),
             Font::Mono.id(11.0),
             if executable.is_some() || self.scanning {
                 kit::colors().text
@@ -307,15 +308,17 @@ impl App {
         );
         kit::fill(ui, preview, kit::colors().input);
         kit::scroll(ui, preview.shrink(12.0), "command", |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(command)
-                        .font(Font::Mono.id(11.0))
-                        .color(kit::colors().text),
-                )
-                .wrap()
-                .selectable(true),
+            let mut job = egui::text::LayoutJob::single_section(
+                command,
+                egui::TextFormat {
+                    font_id: Font::Mono.id(11.0),
+                    color: kit::colors().text,
+                    ..Default::default()
+                },
             );
+            job.wrap.max_width = ui.available_width().max(1.0);
+            job.wrap.break_anywhere = true;
+            ui.add(egui::Label::new(job).selectable(true));
         });
     }
 }

@@ -64,7 +64,7 @@ fn config_files(settings: &LauncherSettings, installation: &ArmaInstallation) ->
     }
     documents(installation)
         .into_iter()
-        .map(|folder| folder.join("Arma 3/Arma3.cfg"))
+        .map(|folder| folder.join("Arma 3").join("Arma3.cfg"))
         .collect()
 }
 

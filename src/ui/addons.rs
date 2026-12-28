@@ -1,9 +1,10 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     path::Path,
 };
 
-use eframe::egui::{self, Align, Rect, Sense, Ui, pos2};
+use eframe::egui::{self, Align, Key, Modifiers, Rect, Sense, Ui, pos2};
 
 use super::{
     App, addon_name,
@@ -16,6 +17,13 @@ use crate::{
     sources::{DiscoveredAddon, SourceStatus},
 };
 
+/// A selectable row in the Addon Groups panel (kept separate from active checkboxes).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum GroupItem {
+    Group(String),
+    Addon { group_id: String, addon_id: String },
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// Sources by ID, and folders in them by `folder_key`.
@@ -23,6 +31,9 @@ pub(super) struct State {
     pub open_groups: HashSet<String>,
     list: bool,
     pub selected: Option<String>,
+    /// Selected rows in the Addon Groups pane (homogeneous: either groups or addons).
+    pub group_selection: HashSet<GroupItem>,
+    pub group_anchor: Option<GroupItem>,
     sort: Sort,
     descending: bool,
     /// Addon to scroll to, set when search jumps to it.
@@ -33,6 +44,114 @@ impl State {
     pub fn reveal(&mut self, id: String) {
         self.selected = Some(id);
         self.reveal = true;
+    }
+
+    pub fn is_group_selected(&self, group_id: &str) -> bool {
+        self.group_selection
+            .contains(&GroupItem::Group(group_id.to_owned()))
+    }
+
+    pub fn is_addon_selected(&self, group_id: &str, addon_id: &str) -> bool {
+        self.group_selection.contains(&GroupItem::Addon {
+            group_id: group_id.to_owned(),
+            addon_id: addon_id.to_owned(),
+        })
+    }
+
+    pub fn select_single_group_item(&mut self, item: GroupItem) {
+        self.group_selection.clear();
+        self.group_selection.insert(item.clone());
+        self.group_anchor = Some(item);
+    }
+
+    pub fn toggle_group_item(&mut self, item: GroupItem) {
+        let same_kind = |existing: &GroupItem| {
+            matches!(
+                (existing, &item),
+                (GroupItem::Group(_), GroupItem::Group(_))
+                    | (GroupItem::Addon { .. }, GroupItem::Addon { .. })
+            )
+        };
+        self.group_selection.retain(same_kind);
+        if !self.group_selection.remove(&item) {
+            self.group_selection.insert(item.clone());
+            self.group_anchor = Some(item);
+        } else if self.group_anchor.as_ref() == Some(&item) {
+            self.group_anchor = self.group_selection.iter().next().cloned();
+        }
+    }
+
+    pub fn select_group_range(&mut self, target: GroupItem, ordered: &[GroupItem]) {
+        let Some(anchor) = self.group_anchor.clone() else {
+            self.select_single_group_item(target);
+            return;
+        };
+        let Some(from) = ordered.iter().position(|item| item == &anchor) else {
+            self.select_single_group_item(target);
+            return;
+        };
+        let Some(to) = ordered.iter().position(|item| item == &target) else {
+            self.select_single_group_item(target);
+            return;
+        };
+        let (start, end) = if from <= to { (from, to) } else { (to, from) };
+        self.group_selection.clear();
+        for item in &ordered[start..=end] {
+            self.group_selection.insert(item.clone());
+        }
+    }
+
+    pub fn ensure_context_selection(&mut self, item: GroupItem) {
+        if !self.group_selection.contains(&item) {
+            self.select_single_group_item(item);
+        }
+    }
+
+    pub fn clear_group_selection(&mut self) {
+        self.group_selection.clear();
+        self.group_anchor = None;
+    }
+
+    pub fn selected_groups(&self, groups: &[AddonGroup]) -> Vec<String> {
+        groups
+            .iter()
+            .filter(|group| self.is_group_selected(&group.id))
+            .map(|group| group.id.clone())
+            .collect()
+    }
+
+    pub fn selected_addons(&self, groups: &[AddonGroup]) -> Vec<(String, String)> {
+        let mut selected = Vec::new();
+        for group in groups {
+            for addon_id in &group.addon_ids {
+                if self.is_addon_selected(&group.id, addon_id) {
+                    selected.push((group.id.clone(), addon_id.clone()));
+                }
+            }
+        }
+        selected
+    }
+
+    pub fn selected_addons_in_group(&self, group_id: &str, addon_ids: &[String]) -> Vec<String> {
+        addon_ids
+            .iter()
+            .filter(|addon_id| self.is_addon_selected(group_id, addon_id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn prune_group_selection(&mut self, groups: &[AddonGroup]) {
+        let exists = |item: &GroupItem| match item {
+            GroupItem::Group(group_id) => groups.iter().any(|group| group.id == *group_id),
+            GroupItem::Addon { group_id, addon_id } => groups
+                .iter()
+                .find(|group| group.id == *group_id)
+                .is_some_and(|group| group.addon_ids.contains(addon_id)),
+        };
+        self.group_selection.retain(exists);
+        if self.group_anchor.as_ref().is_some_and(|item| !exists(item)) {
+            self.group_anchor = None;
+        }
     }
 }
 
@@ -89,9 +208,12 @@ enum GroupAction {
     Toggle(String, bool),
     Expand(String),
     ToggleAddon(String, String, bool),
-    RemoveAddon(String, String),
+    Select(GroupItem),
+    ToggleSelect(GroupItem),
+    SelectRange(GroupItem),
+    RemoveAddons(Vec<(String, String)>),
     Rename(String),
-    Delete(String),
+    DeleteGroups(Vec<String>),
     /// Adds addons before the one at the index, or at the end.
     Add(String, DraggedAddons, Option<usize>),
     /// Moves the group at the first index to the second.
@@ -295,7 +417,7 @@ impl App {
                     Some(addon) => Some(&addon.path),
                     None => self.dlc(id)?.directory.as_ref(),
                 })
-                .map(|path| plain_path(path).to_owned())
+                .map(|path| plain_path(path).into_owned())
                 .unwrap_or_default();
             (path, "Drag to Addon Groups  →".to_owned())
         };
@@ -503,6 +625,13 @@ impl App {
     /// Lists the groups that lack some of `addons`.
     fn add_menu(&mut self, ui: &mut Ui, addons: &[String]) {
         ui.menu_button("Add to group", |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let labels = self
+                .groups
+                .iter()
+                .map(|group| group.name.as_str())
+                .chain(self.groups.is_empty().then_some("No groups yet"));
+            ui.set_min_width(submenu_width(ui, labels));
             if self.groups.is_empty() {
                 ui.weak("No groups yet");
             }
@@ -776,6 +905,7 @@ impl App {
         );
         let mut action = None;
         let groups = self.groups.clone();
+        self.addons.prune_group_selection(&groups);
         if groups.is_empty() {
             empty(
                 ui,
@@ -784,11 +914,12 @@ impl App {
                 "Choose New Group, or Modsets for those of your repositories.",
             );
         }
+        let total_groups = groups.len();
         kit::scroll(ui, list, "groups", |ui| {
             // Where each group starts, and where the last one ends.
             let mut edges = vec![ui.cursor().top()];
-            for group in &groups {
-                self.group_row(ui, group, &mut action);
+            for (index, group) in groups.iter().enumerate() {
+                self.group_row(ui, group, index, total_groups, &mut action);
                 edges.push(ui.cursor().top());
             }
             if egui::DragAndDrop::has_payload_of_type::<DraggedAddons>(ui.ctx()) {
@@ -798,6 +929,27 @@ impl App {
                 action = Some(GroupAction::Move(from, to));
             }
         });
+        if action.is_none()
+            && self.dialog.is_none()
+            && self.palette.is_none()
+            && !ui.ctx().wants_keyboard_input()
+        {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete)) {
+                let addons = self.addons.selected_addons(&groups);
+                if !addons.is_empty() {
+                    action = Some(GroupAction::RemoveAddons(addons));
+                } else {
+                    let selected_groups = self.addons.selected_groups(&groups);
+                    if !selected_groups.is_empty() {
+                        action = Some(GroupAction::DeleteGroups(selected_groups));
+                    }
+                }
+            } else if !self.addons.group_selection.is_empty()
+                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.addons.clear_group_selection();
+            }
+        }
         if let Some(action) = action {
             self.group_action(action);
         }
@@ -861,9 +1013,17 @@ impl App {
             .then_some((from, to))
     }
 
-    fn group_row(&self, ui: &mut Ui, group: &AddonGroup, action: &mut Option<GroupAction>) {
+    fn group_row(
+        &mut self,
+        ui: &mut Ui,
+        group: &AddonGroup,
+        group_index: usize,
+        total_groups: usize,
+        action: &mut Option<GroupAction>,
+    ) {
         let open = self.addons.open_groups.contains(&group.id);
         let active = self.selection.is_active(group);
+        let group_selected = self.addons.is_group_selected(&group.id);
         let (ticked, total) = (self.selection.enabled_count(group), group.addon_ids.len());
         let partial = active && ticked < total;
         let (row, response) = kit::row(ui, 39.0, Sense::click_and_drag());
@@ -876,10 +1036,18 @@ impl App {
         kit::row_background(
             ui,
             row,
-            active || dragged.is_some(),
+            group_selected || active || dragged.is_some(),
             active,
             response.hovered(),
         );
+        if group_selected {
+            ui.painter().rect_stroke(
+                row,
+                0.0,
+                egui::Stroke::new(1.0_f32, kit::colors().accent.gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+        }
         folder_glyphs(ui, row, 14.0, 57.0, open);
         let tick = kit::inset(row, 34.0, 15.0, 15.0);
         if kit::checkbox(
@@ -931,42 +1099,109 @@ impl App {
             },
             Align::Max,
         );
+        let modifiers = ui.input(|input| input.modifiers);
         if let Some(addons) = dragged.filter(|_| released) {
             *action = Some(GroupAction::Add(group.id.clone(), (*addons).clone(), None));
-        } else if response.clicked() {
-            *action = Some(GroupAction::Expand(group.id.clone()));
-        }
-        response.context_menu(|ui| {
-            if ui.button("Rename").clicked() {
-                *action = Some(GroupAction::Rename(group.id.clone()));
+        } else if action.is_none() && response.clicked() {
+            let item = GroupItem::Group(group.id.clone());
+            if modifiers.shift {
+                *action = Some(GroupAction::SelectRange(item));
+            } else if modifiers.command {
+                *action = Some(GroupAction::ToggleSelect(item));
+            } else {
+                self.addons.select_single_group_item(item);
+                *action = Some(GroupAction::Expand(group.id.clone()));
             }
-            if ui.button("Delete").clicked() {
-                *action = Some(GroupAction::Delete(group.id.clone()));
+        }
+        if response.secondary_clicked() {
+            self.addons
+                .ensure_context_selection(GroupItem::Group(group.id.clone()));
+        }
+        let selected_groups = self.addons.selected_groups(&self.groups);
+        response.context_menu(|ui| {
+            if selected_groups.len() > 1 && selected_groups.contains(&group.id) {
+                let label = format!("Delete {} groups", selected_groups.len());
+                if ui.button(label).clicked() {
+                    *action = Some(GroupAction::DeleteGroups(selected_groups.clone()));
+                }
+            } else {
+                if ui
+                    .add_enabled(group_index > 0, egui::Button::new("Move up"))
+                    .clicked()
+                {
+                    *action = Some(GroupAction::Move(group_index, group_index - 1));
+                }
+                if ui
+                    .add_enabled(
+                        group_index + 1 < total_groups,
+                        egui::Button::new("Move down"),
+                    )
+                    .clicked()
+                {
+                    *action = Some(GroupAction::Move(group_index, group_index + 1));
+                }
+                ui.separator();
+                if ui.button("Rename").clicked() {
+                    *action = Some(GroupAction::Rename(group.id.clone()));
+                }
+                if ui.button("Delete").clicked() {
+                    *action = Some(GroupAction::DeleteGroups(vec![group.id.clone()]));
+                }
             }
         });
         if !open {
             return;
         }
         for (index, id) in group.addon_ids.iter().enumerate() {
+            let item = GroupItem::Addon {
+                group_id: group.id.clone(),
+                addon_id: id.clone(),
+            };
+            let selected = self.addons.is_addon_selected(&group.id, id);
+            let label = self.addon_label(id);
             let (row, response) = kit::row(ui, 37.0, Sense::click_and_drag());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    true,
+                    selected,
+                    format!("Select {label} in {}", group.name),
+                )
+            });
+            let drag_ids = if selected {
+                let ids = self
+                    .addons
+                    .selected_addons_in_group(&group.id, &group.addon_ids);
+                if ids.is_empty() {
+                    vec![id.clone()]
+                } else {
+                    ids
+                }
+            } else {
+                vec![id.clone()]
+            };
+            let drag_label = if drag_ids.len() > 1 {
+                kit::count(drag_ids.len(), "addon")
+            } else {
+                label.clone()
+            };
             drag_row(
                 ui,
                 &response,
-                &self.addon_label(id),
+                &drag_label,
                 DraggedAddons {
-                    ids: vec![id.clone()],
+                    ids: drag_ids,
                     from: Some(group.id.clone()),
                 },
             );
             if ui.is_rect_visible(row) {
-                kit::row_background(ui, row, false, false, response.hovered());
+                kit::row_background(ui, row, selected, false, response.hovered());
                 if active {
                     let bar = rect(row.left(), row.top(), 2.0, row.height());
                     ui.painter()
                         .rect_filled(bar, 0.0, kit::colors().accent.gamma_multiply(0.5));
                 }
                 let on = self.selection.is_enabled(&group.id, id);
-                let label = self.addon_label(id);
                 if kit::checkbox(
                     ui,
                     kit::inset(row, 58.0, 14.0, 14.0),
@@ -1049,11 +1284,71 @@ impl App {
                     ));
                 }
             }
+            if action.is_none() && response.clicked() {
+                if modifiers.shift {
+                    *action = Some(GroupAction::SelectRange(item.clone()));
+                } else if modifiers.command {
+                    *action = Some(GroupAction::ToggleSelect(item.clone()));
+                } else {
+                    *action = Some(GroupAction::Select(item.clone()));
+                }
+            }
+            if response.secondary_clicked() {
+                self.addons.ensure_context_selection(item.clone());
+            }
+            let selected_addons = self.addons.selected_addons(&self.groups);
+            let is_this_selected = selected_addons
+                .iter()
+                .any(|(group_id, addon_id)| group_id == &group.id && addon_id == id);
             response.context_menu(|ui| {
-                if ui.button("Remove from group").clicked() {
-                    *action = Some(GroupAction::RemoveAddon(group.id.clone(), id.clone()));
+                if selected_addons.len() > 1 && is_this_selected {
+                    let distinct_groups = selected_addons
+                        .iter()
+                        .map(|(group_id, _)| group_id.as_str())
+                        .collect::<HashSet<_>>()
+                        .len();
+                    let target = if distinct_groups > 1 {
+                        "groups"
+                    } else {
+                        "group"
+                    };
+                    let menu_label =
+                        format!("Remove {} addons from {target}", selected_addons.len());
+                    if ui.button(menu_label).clicked() {
+                        *action = Some(GroupAction::RemoveAddons(selected_addons.clone()));
+                    }
+                } else if ui.button("Remove from group").clicked() {
+                    *action = Some(GroupAction::RemoveAddons(vec![(
+                        group.id.clone(),
+                        id.clone(),
+                    )]));
                 }
             });
+        }
+    }
+
+    fn visible_group_items(&self, target: &GroupItem) -> Vec<GroupItem> {
+        match target {
+            GroupItem::Group(_) => self
+                .groups
+                .iter()
+                .map(|group| GroupItem::Group(group.id.clone()))
+                .collect(),
+            GroupItem::Addon { .. } => {
+                let mut items = Vec::new();
+                for group in &self.groups {
+                    if !self.addons.open_groups.contains(&group.id) {
+                        continue;
+                    }
+                    for addon_id in &group.addon_ids {
+                        items.push(GroupItem::Addon {
+                            group_id: group.id.clone(),
+                            addon_id: addon_id.clone(),
+                        });
+                    }
+                }
+                items
+            }
         }
     }
 
@@ -1072,6 +1367,12 @@ impl App {
                 self.save_selection(selection);
             }
             GroupAction::Expand(group) => toggle(&mut self.addons.open_groups, &group),
+            GroupAction::Select(item) => self.addons.select_single_group_item(item),
+            GroupAction::ToggleSelect(item) => self.addons.toggle_group_item(item),
+            GroupAction::SelectRange(item) => {
+                let visible = self.visible_group_items(&item);
+                self.addons.select_group_range(item, &visible);
+            }
             GroupAction::Add(group, addons, at) => match addons.from {
                 Some(from) if from != group => self.move_to_group(&from, &group, &addons.ids, at),
                 _ => self.add_to_group(&group, &addons.ids, at),
@@ -1082,12 +1383,15 @@ impl App {
                 groups.insert(to, group);
                 self.save_groups(groups);
             }
-            GroupAction::RemoveAddon(group, addon) => {
+            GroupAction::RemoveAddons(targets) => {
                 let mut groups = self.groups.clone();
-                if let Some(group) = groups.iter_mut().find(|item| item.id == group) {
-                    group.addon_ids.retain(|id| *id != addon);
+                for (group_id, addon_id) in &targets {
+                    if let Some(group) = groups.iter_mut().find(|item| item.id == *group_id) {
+                        group.addon_ids.retain(|id| id != addon_id);
+                    }
                 }
                 self.save_groups(groups);
+                self.addons.clear_group_selection();
             }
             GroupAction::Rename(id) => {
                 if let Some(group) = self.groups.iter().find(|group| group.id == id) {
@@ -1098,7 +1402,11 @@ impl App {
                     }));
                 }
             }
-            GroupAction::Delete(id) => self.dialog = Some(Dialog::Confirm(Confirm::Group(id))),
+            GroupAction::DeleteGroups(ids) => {
+                if !ids.is_empty() {
+                    self.dialog = Some(Dialog::Confirm(Confirm::Groups(ids)));
+                }
+            }
         }
     }
 
@@ -1242,9 +1550,39 @@ pub(super) fn toggle(set: &mut HashSet<String>, id: &str) {
     }
 }
 
+/// Minimum width for a context submenu so its entries stay on a single line.
+pub(super) fn submenu_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let padding = ui.style().spacing.button_padding.x * 2.0 + 16.0;
+    let widest = ui.fonts(|fonts| {
+        labels
+            .into_iter()
+            .map(|label| {
+                fonts
+                    .layout_no_wrap(label.to_owned(), font.clone(), kit::colors().text)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+    });
+    (widest + padding).clamp(160.0, 420.0)
+}
+
 /// Windows canonical paths start with `\\?\`, which means nothing to a reader.
-pub(super) fn plain_path(path: &str) -> &str {
-    path.strip_prefix(r"\\?\").unwrap_or(path)
+/// Also normalizes mixed forward/back slashes on Windows.
+pub(super) fn plain_path(path: &str) -> Cow<'_, str> {
+    #[cfg(windows)]
+    {
+        Cow::Owned(crate::game_launch::clean_windows_path(path))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(network) = path.strip_prefix(r"\\?\UNC\") {
+            Cow::Owned(format!(r"\\{network}"))
+        } else {
+            Cow::Borrowed(path.strip_prefix(r"\\?\").unwrap_or(path))
+        }
+    }
 }
 
 pub(super) fn empty(ui: &Ui, area: Rect, title: &str, hint: &str) {
@@ -1285,4 +1623,90 @@ fn folder_glyphs(ui: &Ui, row: Rect, chevron: f32, folder: f32, open: bool) {
         glyph,
         kit::colors().text,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(id: &str, addons: &[&str]) -> AddonGroup {
+        AddonGroup {
+            id: id.into(),
+            name: id.into(),
+            addon_ids: addons.iter().map(|id| (*id).into()).collect(),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn group_selection_supports_shift_range_ctrl_toggle_and_kind_isolation() {
+        let groups = [group("g1", &["a1", "a2", "a3", "a4"]), group("g2", &["b1"])];
+        let ordered_addons: Vec<GroupItem> = ["a1", "a2", "a3", "a4"]
+            .into_iter()
+            .map(|id| GroupItem::Addon {
+                group_id: "g1".into(),
+                addon_id: id.into(),
+            })
+            .collect();
+        let mut state = State::default();
+
+        // Plain select + Shift-click forward range.
+        state.select_single_group_item(ordered_addons[1].clone());
+        state.select_group_range(ordered_addons[3].clone(), &ordered_addons);
+        assert_eq!(
+            state.selected_addons(&groups),
+            vec![
+                ("g1".into(), "a2".into()),
+                ("g1".into(), "a3".into()),
+                ("g1".into(), "a4".into()),
+            ]
+        );
+
+        // Shift-click backward from the original anchor selects a1..=a2.
+        state.select_group_range(ordered_addons[0].clone(), &ordered_addons);
+        assert_eq!(
+            state.selected_addons(&groups),
+            vec![("g1".into(), "a1".into()), ("g1".into(), "a2".into())]
+        );
+
+        // Ctrl-click toggles individual addon.
+        state.toggle_group_item(ordered_addons[3].clone());
+        assert_eq!(
+            state.selected_addons(&groups),
+            vec![
+                ("g1".into(), "a1".into()),
+                ("g1".into(), "a2".into()),
+                ("g1".into(), "a4".into()),
+            ]
+        );
+        state.toggle_group_item(ordered_addons[1].clone());
+        assert_eq!(
+            state.selected_addons(&groups),
+            vec![("g1".into(), "a1".into()), ("g1".into(), "a4".into())]
+        );
+
+        // Selecting a group clears addon selection (homogeneous kinds).
+        state.toggle_group_item(GroupItem::Group("g1".into()));
+        assert!(state.selected_addons(&groups).is_empty());
+        assert_eq!(state.selected_groups(&groups), vec!["g1".to_owned()]);
+        state.toggle_group_item(GroupItem::Group("g2".into()));
+        assert_eq!(
+            state.selected_groups(&groups),
+            vec!["g1".to_owned(), "g2".to_owned()]
+        );
+
+        // Right-clicking an already-selected group keeps the multi-selection.
+        state.ensure_context_selection(GroupItem::Group("g2".into()));
+        assert_eq!(state.selected_groups(&groups).len(), 2);
+
+        // Pruning removes deleted groups cleanly.
+        state.prune_group_selection(&groups[..1]);
+        assert_eq!(state.selected_groups(&groups[..1]), vec!["g1".to_owned()]);
+    }
+
+    #[test]
+    fn plain_path_strips_extended_prefixes() {
+        assert_eq!(plain_path(r"\\?\C:\Games\Arma 3"), r"C:\Games\Arma 3");
+        assert_eq!(plain_path(r"\\?\UNC\nas\mods"), r"\\nas\mods");
+    }
 }

@@ -1,3 +1,3 @@
-Drag addon groups into any order: Groups at the top load first.
-Drop mods exactly where you want them: Between the mods of an open group.
-Drag mods from one group to another: They stay ticked or unticked.
+Linux edition & External Apps: TeamSpeak setup, TFAR/ACRE2/TRE sync, theme.
+Multi-select & group controls: Shift/Ctrl-click bulk remove & move up/down.
+Cleaner top bar & fixes: Two-row tabs, fixed search bar, path fixes.
