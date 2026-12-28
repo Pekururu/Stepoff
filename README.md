@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src=".github/assets/ai-assisted-badge.svg" alt="AI-assisted" title="AI-assisted dev. Cope accordingly." height="20">
+  <img src=".github/assets/ai-assisted-badge.svg" alt="AI-assisted dev. Cope accordingly." height="20">
 </p>
 
 Download your unit's mods, choose what to load and join the server from one window. Stepoff works with existing Arma3Sync repositories, so your unit does not have to change anything.
