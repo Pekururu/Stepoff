@@ -225,12 +225,11 @@ jobs:
 
           Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / Steam Deck. Requires Arma 3 on Steam (launched once through Proton) and \`protontricks\` (native package or Flatpak).
 
-          - **Recommended (tarball with user installer):**
+          - **Quick install / update (one line, no \`sudo\` needed):**
             \`\`\`bash
-            tar -xzf stepoff-linux-x86_64.tar.gz
-            cd stepoff-linux-x86_64
-            ./install.sh
+            curl -fsSL https://raw.githubusercontent.com/Pekururu/Stepoff/main/install.sh | bash
             \`\`\`
+          - **Manual tarball:** Download \`stepoff-linux-x86_64.tar.gz\`, extract it, and run \`./install.sh\`.
           - **Portable AppImage:** Download \`stepoff-linux-x86_64.AppImage\`, mark it executable (\`chmod +x stepoff-linux-x86_64.AppImage\`), and run it.
           EOF
       - name: Create or update draft release
