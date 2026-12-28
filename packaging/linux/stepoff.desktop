@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Stepoff
+Comment=Arma 3 launcher and Arma3Sync client
+Exec=stepoff
+Icon=stepoff
+Terminal=false
+Categories=Game;
+Keywords=Arma 3;Arma3Sync;Mods;Launcher;
+StartupWMClass=stepoff

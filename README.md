@@ -24,11 +24,26 @@ Download your unit's mods, choose what to load and join the server from one wind
 
 ## Installation
 
+### Windows
+
 Download `stepoff-windows-x86_64-setup.exe` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest) and run it. It installs for your own account and needs no admin rights. The installer is not signed, so Windows may show a SmartScreen warning: choose **More info > Run anyway**.
 
 Stepoff asks GitHub for a newer version when it starts. If there is one, press **Update** at the bottom of the window. You can turn this off under **Launcher Options**.
 
-You need Arma 3 on Steam. There is no Linux package yet.
+### Linux
+
+Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / Steam Deck. You need Arma 3 on Steam (launched once through Proton) and `protontricks` (native package or Flatpak).
+
+- **Tarball with user installer (recommended, no `sudo` needed):**
+  Download `stepoff-linux-x86_64.tar.gz` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest), then run:
+  ```bash
+  tar -xzf stepoff-linux-x86_64.tar.gz
+  cd stepoff-linux-x86_64
+  ./install.sh
+  ```
+- **Portable AppImage:** Download `stepoff-linux-x86_64.AppImage`, run `chmod +x stepoff-linux-x86_64.AppImage`, and launch it directly.
+
+Stepoff checks GitHub for newer releases on startup and opens the release page when an update is available. You can turn this off under **Launcher Options**.
 
 ## Getting started
 
@@ -45,6 +60,7 @@ Then tick an addon group, pick a server at the bottom and press **Start Game**.
 - **Modsets** turns the modsets your unit publishes into addon groups. **Import HTML** and **Export HTML** share presets with the official Arma 3 Launcher.
 - **Addon Options** sets which folders are searched and the order in which mods load. Drag to reorder.
 - **Online** shows ping, players and mission before you join.
+- **External Apps** manages TeamSpeak 3 alongside Arma 3 — including silent Overwolf-free prefix installation on Linux, automatic TFAR / ACRE2 / TRE plugin checks & installs on both Windows and Linux, and optional auto-launch with Arma.
 - **Launcher Options** covers the startup parameters, with a preview of the full command.
 - **Launcher profiles** switch addon groups, server and options together.
 
@@ -57,18 +73,20 @@ Then tick an addon group, pick a server at the bottom and press **Start Game**.
 | Drag a mod or folder onto a group | Add it to that group. |
 | Drag a mod or folder between the mods of an open group | Put it in that place. |
 | Drag a mod within its group or to another one | Move it there. |
-| Drag a group up or down | Change the order of your groups. |
+| Drag a group up or down (or right-click → Move up/down) | Change the order of your groups. |
+| Shift+Click / Ctrl+Click rows in Addon Groups | Select multiple addons or groups for bulk removal or dragging (separate from active checkboxes). |
+| Delete / Esc in Addon Groups | Remove selected addons or groups / clear selection. |
 | Right-click a mod, folder or group | See everything you can do with it. |
 | Drop a preset HTML file on the window | Import it as an addon group. |
 
 ## Colors
 
-**Tools > Look and Feel** has the same palettes as [Betterest Inventory](https://github.com/Pekururu/Betterest_Inventory): Amber (default), Olive, Steel, Violet and Mono. You can also make your own from a background, accent and text color.
+**Tools > Look and Feel** has the same palettes as [Betterest Inventory](https://github.com/Pekururu/Betterest_Inventory): Amber (default), Olive, Steel, Violet and Mono. You can also make your own from a background, accent and text color, and optionally install the matching **Stepoff TeamSpeak 3 companion theme & icon pack** for both Windows and Linux.
 
 ## Good to know
 
 - **"The file list is out of date"** means the repository's server no longer matches its own list. Its admin has to rebuild it in Arma3Sync.
-- Settings are stored in `%LOCALAPPDATA%\stepoff`. Repository and server passwords are saved there as plain text, so do not share that folder.
+- Settings are stored in `%LOCALAPPDATA%\stepoff` on Windows and `~/.config/stepoff` on Linux. Repository and server passwords are saved there as plain text, so do not share that folder.
 
 ## Feedback
 
