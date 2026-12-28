@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{Align, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+#[cfg(target_os = "linux")]
+use eframe::egui::vec2;
+use eframe::egui::{Align, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
 
 #[cfg(target_os = "linux")]
 use super::dialogs::{Confirm, Dialog};
@@ -442,6 +444,7 @@ impl App {
         kit::fill(ui, area, kit::colors().surface);
         let idle = self.external_apps.busy.is_none();
         let installed = voice.teamspeak_installed;
+        #[cfg(target_os = "linux")]
         let can_run = voice.prefix_initialized && voice.protontricks_launch_available;
         let (left, y) = (area.left() + 20.0, area.top());
         let width = area.width() - 40.0;
