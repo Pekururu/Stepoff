@@ -228,10 +228,15 @@ fn folders_in(output: &str) -> Vec<PathBuf> {
 }
 
 fn configuration_file(folder: &Path) -> Option<PathBuf> {
-    ["configuration/a3s.cfg", "resources/configuration/a3s.cfg"]
-        .into_iter()
-        .map(|file| folder.join(file))
-        .find(|file| file.is_file())
+    [
+        folder.join("configuration").join("a3s.cfg"),
+        folder
+            .join("resources")
+            .join("configuration")
+            .join("a3s.cfg"),
+    ]
+    .into_iter()
+    .find(|file| file.is_file())
 }
 
 fn files(folder: &Path, extension: &str) -> Vec<PathBuf> {
@@ -292,7 +297,7 @@ pub fn read(folder: &Path) -> Result<Settings, String> {
             Err(error) => settings.problem(&file, &error),
         }
     }
-    let mut repositories = files(&folder.join("resources/ftp"), ".a3s.repository");
+    let mut repositories = files(&folder.join("resources").join("ftp"), ".a3s.repository");
     repositories.extend(files(&folder.join("repositories"), ".a3s.repository"));
     // The fork splits its files over the roaming and the local folder.
     let variable = |name| std::env::var_os(name).map(PathBuf::from);
@@ -300,7 +305,7 @@ pub fn read(folder: &Path) -> Result<Settings, String> {
         && folder == roaming.join("Arma3Sync")
     {
         repositories.extend(files(
-            &local.join("Arma3Sync/repositories"),
+            &local.join("Arma3Sync").join("repositories"),
             ".a3s.repository",
         ));
     }

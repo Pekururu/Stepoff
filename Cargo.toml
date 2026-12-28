@@ -1,6 +1,6 @@
 [package]
 name = "stepoff"
-version = "0.3.0"
+version = "0.4.0"
 description = "A native Arma 3 launcher and addon manager"
 authors = ["Stepoff contributors"]
 license = "GPL-3.0-only"
@@ -28,6 +28,7 @@ egui_extras = { version = "0.32", features = ["svg"] }
 rfd = "0.15.4"
 aes = "0.8"
 percent-encoding = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

@@ -13,6 +13,8 @@ pub(super) struct LookForm {
     look: Look,
     /// The colour the sliders change: background, accent or text.
     role: usize,
+    ts3_status: crate::ts3_theme::ThemeStatus,
+    ts3_notice: Option<Result<String, String>>,
 }
 
 impl App {
@@ -20,19 +22,28 @@ impl App {
         self.dialog = Some(Dialog::Look(LookForm {
             look: self.look,
             role: 0,
+            ts3_status: crate::ts3_theme::status(),
+            ts3_notice: None,
         }));
     }
 
     pub(super) fn look_dialog(&mut self, ctx: &Context, mut form: LookForm) -> Option<Dialog> {
         let before = form.look;
         let mut answer = Answer::Open;
-        let closed = kit::modal(ctx, "look", vec2(620.0, 392.0), |ui, area| {
+        let mut ts3_action: Option<bool> = None;
+        let closed = kit::modal(ctx, "look", vec2(620.0, 476.0), |ui, area| {
             let y = title_row(ui, area, "Look and Feel");
             palettes(ui, area.left() + 24.0, y, &mut form.look);
             sliders(ui, area, y + 84.0, &mut form);
+            ts3_action = teamspeak_theme_row(
+                ui,
+                rect(area.left() + 24.0, y + 236.0, area.width() - 48.0, 74.0),
+                &form.ts3_status,
+                form.ts3_notice.as_ref(),
+            );
             let colors = form.look.colors();
             if look::contrast(colors.background, colors.text) < 4.5 {
-                let place = rect(area.left() + 24.0, area.bottom() - 84.0, 572.0, 20.0);
+                let place = rect(area.left() + 24.0, area.bottom() - 80.0, 572.0, 20.0);
                 let warning = "This text colour is hard to read on this background.";
                 let font = Font::Medium.id(12.0);
                 kit::text(ui, place, warning, font, kit::colors().danger, Align::Min);
@@ -42,11 +53,24 @@ impl App {
         if form.look != before {
             kit::apply(ctx, &form.look.colors());
         }
+        if let Some(install) = ts3_action {
+            form.ts3_notice = Some(if install {
+                crate::ts3_theme::install(&form.look).map(|_| {
+                    "Installed. Pick Stepoff for Theme & Icon Pack in TeamSpeak → Tools → Options → Design.".into()
+                })
+            } else {
+                crate::ts3_theme::remove().map(|()| "TeamSpeak companion theme removed.".into())
+            });
+            form.ts3_status = crate::ts3_theme::status();
+        }
         let kept = match answer {
             Answer::Open if !closed => return Some(Dialog::Look(form)),
             Answer::Accept if self.may_save() => match look::save(&form.look) {
                 Ok(()) => {
                     self.look = form.look;
+                    if let Ok(true) = crate::ts3_theme::sync_if_installed(&self.look) {
+                        self.report(Ok("Look and Feel saved (TeamSpeak theme updated)".into()));
+                    }
                     true
                 }
                 Err(error) => {
@@ -61,6 +85,78 @@ impl App {
         }
         None
     }
+}
+
+fn teamspeak_theme_row(
+    ui: &mut Ui,
+    area: Rect,
+    status: &crate::ts3_theme::ThemeStatus,
+    notice: Option<&Result<String, String>>,
+) -> Option<bool> {
+    kit::fill(ui, area, kit::colors().input);
+    let left = area.left() + 14.0;
+    let text_width = area.width() - 230.0;
+    kit::text(
+        ui,
+        rect(left, area.top() + 10.0, text_width, 18.0),
+        "TeamSpeak 3 companion theme & icons",
+        Font::Semi.id(12.0),
+        kit::colors().text,
+        Align::Min,
+    );
+    let (subtitle, subtitle_color) = match notice {
+        Some(Ok(msg)) => (msg.as_str(), kit::colors().accent),
+        Some(Err(err)) => (err.as_str(), kit::colors().danger),
+        None if status.installed => (
+            "Installed · pick Stepoff for Theme & Icon Pack in TeamSpeak Design",
+            kit::colors().secondary,
+        ),
+        None if status.teamspeak_found => (
+            "Borderless dark skin + 24 custom icons, synced with this palette",
+            kit::colors().secondary,
+        ),
+        None => (
+            "Install TeamSpeak 3 first to enable the companion theme",
+            kit::colors().muted,
+        ),
+    };
+    kit::paragraph(
+        ui,
+        rect(left, area.top() + 30.0, text_width, 36.0),
+        subtitle,
+        subtitle_color,
+    );
+
+    let mut action = None;
+    let primary_rect = rect(area.right() - 122.0, area.top() + 20.0, 108.0, 32.0);
+    if !status.installed {
+        if kit::button("Install Theme")
+            .size(11.5)
+            .enabled(status.teamspeak_found)
+            .show(ui, primary_rect)
+            .clicked()
+        {
+            action = Some(true);
+        }
+    } else {
+        if kit::button("Update Theme")
+            .size(11.5)
+            .enabled(status.teamspeak_found)
+            .show(ui, primary_rect)
+            .clicked()
+        {
+            action = Some(true);
+        }
+        let remove_rect = rect(primary_rect.left() - 84.0, primary_rect.top(), 76.0, 32.0);
+        if kit::button("Remove")
+            .size(11.5)
+            .show(ui, remove_rect)
+            .clicked()
+        {
+            action = Some(false);
+        }
+    }
+    action
 }
 
 fn palettes(ui: &Ui, left: f32, top: f32, look: &mut Look) {

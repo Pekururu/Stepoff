@@ -1,10 +1,9 @@
 mod addons;
 mod dialogs;
+mod external_apps;
 mod import;
 mod kit;
 mod launcher;
-#[cfg(target_os = "linux")]
-mod linux;
 mod look;
 mod online;
 mod options;
@@ -41,7 +40,9 @@ use crate::{
 use kit::{Font, rect};
 
 #[cfg(target_os = "linux")]
-const EXTERNAL_APPS: &str = "TeamSpeak and system checks";
+const EXTERNAL_APPS: &str = "TeamSpeak, radio plugins, and system checks";
+#[cfg(not(target_os = "linux"))]
+const EXTERNAL_APPS: &str = "TeamSpeak and TFAR / ACRE2 / TRE radio plugin guards";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -49,8 +50,6 @@ enum Screen {
     AddonOptions,
     LauncherOptions,
     Online,
-    /// Linux only for now: Windows has nothing to show here yet.
-    #[cfg(target_os = "linux")]
     ExternalApps,
     Repositories,
 }
@@ -86,7 +85,6 @@ impl Screen {
             "server",
             "Favorite servers and direct join",
         ),
-        #[cfg(target_os = "linux")]
         (
             Self::ExternalApps,
             "External Apps",
@@ -145,8 +143,9 @@ enum Event {
     Repository(repositories::Event),
     Preset(presets::Event),
     Server(String, Result<ServerStatus, String>),
-    #[cfg(target_os = "linux")]
-    Linux(linux::Event),
+    ExternalApps(external_apps::Event),
+    ExternalAppsRunning(bool),
+    Notice(Result<String, String>),
 }
 
 #[derive(Clone)]
@@ -202,13 +201,12 @@ pub struct App {
     addon_options: options::State,
     online: online::State,
     repositories: repositories::State,
-    #[cfg(target_os = "linux")]
-    linux: linux::State,
+    external_apps: external_apps::State,
     dialog: Option<dialogs::Dialog>,
     palette: Option<dialogs::Palette>,
     launch: Option<dialogs::Launch>,
     trail: trail::Trail,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     painted: Instant,
     /// First start, and its explanation was not skipped.
     welcome: bool,
@@ -278,13 +276,12 @@ impl App {
             addon_options: Default::default(),
             online: Default::default(),
             repositories: repositories::State::new(saved_repositories),
-            #[cfg(target_os = "linux")]
-            linux: Default::default(),
+            external_apps: Default::default(),
             dialog: None,
             palette: None,
             launch: None,
             trail: trail::Trail::new(ctx),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             painted: Instant::now(),
             welcome: false,
             arma3sync: None,
@@ -537,8 +534,9 @@ impl App {
                 Event::Repository(event) => self.repository_event(event),
                 Event::Preset(event) => self.preset_event(event),
                 Event::Server(server, result) => self.online.set_status(server, result),
-                #[cfg(target_os = "linux")]
-                Event::Linux(event) => self.linux_event(event),
+                Event::ExternalApps(event) => self.external_apps_event(event),
+                Event::ExternalAppsRunning(running) => self.external_apps_running_event(running),
+                Event::Notice(result) => self.report(result),
             }
         }
     }
@@ -737,8 +735,46 @@ impl App {
         let addons = self.launch_inputs();
         let server = self.server().map(|server| server.id.clone());
         let profile = self.selection.player_profile.clone();
+        let launch_teamspeak = self.options.settings.launch_teamspeak_with_arma;
+        let active_modline = self.modline.clone();
+        let catalog = self.catalog.clone();
         let worker = self.worker.clone();
         std::thread::spawn(move || {
+            let plugin_issues =
+                crate::voice_plugins::active_plugin_issues(&active_modline, &catalog);
+            if !plugin_issues.is_empty() {
+                let names = plugin_issues
+                    .iter()
+                    .map(|plugin| plugin.kind.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                worker.send(Event::Notice(Err(format!(
+                    "{names} TeamSpeak plugin is missing or out of date — open External Apps to install it"
+                ))));
+            } else if launch_teamspeak {
+                if let Err(error) = crate::voice_plugins::launch_if_installed_and_stopped() {
+                    worker.send(Event::Notice(Err(format!(
+                        "Could not start TeamSpeak: {error}"
+                    ))));
+                }
+            } else {
+                let voice_mods = crate::voice_plugins::active_voice_mods(&active_modline, &catalog);
+                if !voice_mods.is_empty() && !crate::voice_plugins::teamspeak_running() {
+                    let names = voice_mods
+                        .iter()
+                        .map(|kind| kind.label())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let hint = if cfg!(target_os = "linux") {
+                        format!(
+                            "{names} active — start TeamSpeak from External Apps so it shares Arma's prefix"
+                        )
+                    } else {
+                        format!("{names} active — start TeamSpeak from External Apps")
+                    };
+                    worker.send(Event::Notice(Ok(hint)));
+                }
+            }
             let on_step = |step| worker.send(Event::Launching(step));
             let result = game_launch::launch(addons, server, profile, on_step).map(|_| ());
             worker.send(Event::Launched(result));
@@ -747,9 +783,13 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
-        let bar = rect(0.0, 0.0, full.width(), 56.0);
-        ui.painter().rect_filled(bar, 0.0, kit::colors().surface);
-        let drag = ui.interact(bar, ui.id().with("titlebar"), Sense::click_and_drag());
+        let title_bar = rect(0.0, 0.0, full.width(), 52.0);
+        let tab_bar = rect(0.0, 53.0, full.width(), 40.0);
+        ui.painter()
+            .rect_filled(title_bar, 0.0, kit::colors().surface);
+        ui.painter()
+            .rect_filled(tab_bar, 0.0, kit::colors().surface);
+        let drag = ui.interact(title_bar, ui.id().with("titlebar"), Sense::click_and_drag());
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
         if drag.double_clicked() {
             ui.ctx()
@@ -759,39 +799,27 @@ impl App {
         }
         kit::icon(
             ui,
-            rect(18.0, 12.0, 32.0, 32.0),
+            rect(18.0, 10.0, 32.0, 32.0),
             "stepoff",
             kit::colors().text,
         );
-        let updates = self.repositories.update_count();
-        let mut x = 68.0;
-        for &(screen, label, width, ..) in Screen::ALL {
-            if kit::tab(
-                ui,
-                rect(x, 10.0, width, 36.0),
-                label,
-                None,
-                self.screen == screen,
-            ) {
-                self.screen = screen;
-            }
-            if screen == Screen::Repositories && updates > 0 {
-                let at = pos2(x + width - 7.0, 19.0);
-                kit::dot(ui, at, 15.0, kit::colors().accent);
-                kit::text(
-                    ui,
-                    Rect::from_center_size(at, egui::vec2(15.0, 15.0)),
-                    &updates.min(9).to_string(),
-                    Font::Bold.id(10.0),
-                    kit::colors().on_accent,
-                    Align::Center,
-                );
-            }
-            x += width;
-        }
+        kit::tracked(
+            ui,
+            rect(58.0, 0.0, 140.0, 52.0),
+            "STEPOFF",
+            Font::Bold.id(12.5),
+            kit::colors().text,
+            Align::Min,
+            1.4,
+        );
 
         let right = full.width() - 1280.0;
-        let search = Rect::from_min_max(pos2(x + 16.0, 10.0), pos2(914.0 + right, 46.0));
+        let min_left = 176.0;
+        let max_right = (914.0 + right).max(min_left + 160.0);
+        let search_width = 460.0_f32.min(max_right - min_left);
+        let search_left =
+            ((full.width() - search_width) * 0.5).clamp(min_left, max_right - search_width);
+        let search = rect(search_left, 8.0, search_width, 36.0);
         kit::fill(ui, search, kit::colors().input);
         let response = ui
             .interact(search, ui.id().with("search"), Sense::click())
@@ -808,8 +836,8 @@ impl App {
         kit::text(
             ui,
             Rect::from_min_max(
-                pos2(x + 46.0, 10.0),
-                pos2((search.right() - 54.0).max(x + 46.0), 46.0),
+                pos2(search.left() + 30.0, 8.0),
+                pos2((search.right() - 54.0).max(search.left() + 30.0), 44.0),
             ),
             "Search addons, groups, servers...",
             Font::Regular.id(11.5),
@@ -828,12 +856,12 @@ impl App {
             self.palette = Some(Default::default());
         }
 
-        self.profile_menu(ui, rect(928.0 + right, 10.0, 150.0, 36.0));
+        self.profile_menu(ui, rect(928.0 + right, 8.0, 150.0, 36.0));
         let tools = kit::icon_button("tools-wrench", "Tools")
-            .show(ui, rect(1086.0 + right, 10.0, 34.0, 36.0));
+            .show(ui, rect(1086.0 + right, 8.0, 34.0, 36.0));
         egui::Popup::menu(&tools).show(|ui| self.tools_menu(ui));
-        let help = kit::icon_button("help-circle", "Help")
-            .show(ui, rect(1124.0 + right, 10.0, 34.0, 36.0));
+        let help =
+            kit::icon_button("help-circle", "Help").show(ui, rect(1124.0 + right, 8.0, 34.0, 36.0));
         egui::Popup::menu(&help).show(|ui| {
             ui.label(format!("Stepoff {}", env!("CARGO_PKG_VERSION")));
             if ui.button("What's new").clicked() {
@@ -864,7 +892,7 @@ impl App {
             ),
             (1246.0, "win-close", "Close window", ViewportCommand::Close),
         ] {
-            let area = rect(offset + right, 14.0, 28.0, 28.0);
+            let area = rect(offset + right, 12.0, 28.0, 28.0);
             let response = ui.interact(area, ui.id().with(label), Sense::click());
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
@@ -880,6 +908,34 @@ impl App {
             if response.clicked() {
                 ui.ctx().send_viewport_cmd(command);
             }
+        }
+
+        // Row 2: dedicated navigation tabs aligned with the content panels below.
+        let updates = self.repositories.update_count();
+        let mut x = 20.0;
+        for &(screen, label, width, ..) in Screen::ALL {
+            if kit::tab(
+                ui,
+                rect(x, 55.0, width, 36.0),
+                label,
+                None,
+                self.screen == screen,
+            ) {
+                self.screen = screen;
+            }
+            if screen == Screen::Repositories && updates > 0 {
+                let at = pos2(x + width - 7.0, 64.0);
+                kit::dot(ui, at, 15.0, kit::colors().accent);
+                kit::text(
+                    ui,
+                    Rect::from_center_size(at, egui::vec2(15.0, 15.0)),
+                    &updates.min(9).to_string(),
+                    Font::Bold.id(10.0),
+                    kit::colors().on_accent,
+                    Align::Center,
+                );
+            }
+            x += width + 4.0;
         }
     }
 
@@ -1019,6 +1075,7 @@ impl App {
         };
         label(ui, 20.0, "Launcher Profile");
         label(ui, 332.0, "Join Server");
+        #[cfg(windows)]
         label(ui, 820.0 + right, "Game Version");
 
         let mut names = self
@@ -1051,9 +1108,13 @@ impl App {
         } else {
             kit::colors().muted
         };
+        #[cfg(windows)]
+        let server_width = 392.0 + right;
+        #[cfg(not(windows))]
+        let server_width = 686.0 + right;
         if let Some(index) = kit::select(
             ui,
-            rect(408.0, top + 11.0, 392.0 + right, 34.0),
+            rect(408.0, top + 11.0, server_width, 34.0),
             "Join server",
             &current,
             Some(status),
@@ -1062,23 +1123,22 @@ impl App {
             let id = index.checked_sub(1).map(|index| servers[index].id.clone());
             self.select_server(id);
         }
-        let versions = if cfg!(windows) {
-            vec!["Arma 3  (x64)".to_owned(), "Arma 3  (BattlEye)".to_owned()]
-        } else {
-            vec!["Arma 3  (x64)".to_owned()]
-        };
-        let current = usize::from(cfg!(windows) && self.options.settings.battleye);
-        if let Some(index) = kit::select(
-            ui,
-            rect(910.0 + right, top + 11.0, 184.0, 34.0),
-            "Game version",
-            &versions[current],
-            None,
-            &versions,
-        ) {
-            let mut settings = self.options.settings.clone();
-            settings.battleye = index == 1;
-            self.save_settings(settings);
+        #[cfg(windows)]
+        {
+            let versions = vec!["Arma 3  (x64)".to_owned(), "Arma 3  (BattlEye)".to_owned()];
+            let current = usize::from(self.options.settings.battleye);
+            if let Some(index) = kit::select(
+                ui,
+                rect(910.0 + right, top + 11.0, 184.0, 34.0),
+                "Game version",
+                &versions[current],
+                None,
+                &versions,
+            ) {
+                let mut settings = self.options.settings.clone();
+                settings.battleye = index == 1;
+                self.save_settings(settings);
+            }
         }
         let ready = self.blocker.is_none() && !self.scanning;
         let start = kit::button("Start Game")
@@ -1216,8 +1276,7 @@ impl App {
                 "Online: {}",
                 kit::count(self.options.settings.servers.len(), "favorite server")
             ),
-            #[cfg(target_os = "linux")]
-            Screen::ExternalApps => self.linux_summary(),
+            Screen::ExternalApps => self.external_apps_summary(),
             Screen::Repositories => self.repository_summary(),
         }
     }
@@ -1254,14 +1313,15 @@ impl App {
 }
 
 /// Shortest time between two frames.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const FRAME: Duration = Duration::from_millis(4);
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Nothing else limits the frame rate on Windows, see `main.rs`. Without
-        // this, a fast mouse keeps a whole core busy.
-        #[cfg(windows)]
+        // Without VSync (AutoNoVsync on Windows; `vsync: false` on Linux so
+        // Wayland/NVIDIA hidden workspaces never block `eglSwapBuffers`), a
+        // fast mouse or progress spinner would keep a whole core busy.
+        #[cfg(any(windows, target_os = "linux"))]
         {
             std::thread::sleep(FRAME.saturating_sub(self.painted.elapsed()));
             self.painted = Instant::now();
@@ -1273,9 +1333,9 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 self.top_bar(ui);
                 let full = ui.max_rect();
-                // The area between the title bar and the launch bar.
+                // The area between the title/tab header and the launch bar.
                 let body = Rect::from_min_max(
-                    pos2(20.0, 72.0),
+                    pos2(20.0, 107.0),
                     pos2(full.right() - 20.0, full.bottom() - 104.0),
                 );
                 match self.screen {
@@ -1283,7 +1343,6 @@ impl eframe::App for App {
                     Screen::AddonOptions => self.addon_options_screen(ui, body),
                     Screen::LauncherOptions => self.launcher_options_screen(ui, body),
                     Screen::Online => self.online_screen(ui, body),
-                    #[cfg(target_os = "linux")]
                     Screen::ExternalApps => self.external_apps_screen(ui, body),
                     Screen::Repositories => self.repositories_screen(ui, body),
                 }

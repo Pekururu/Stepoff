@@ -156,19 +156,59 @@ pub enum CheckPhase {
     Verifying,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceModKind {
+    Tfar,
+    Acre2,
+    Tre,
+}
+
+impl VoiceModKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tfar => "TFAR",
+            Self::Acre2 => "ACRE2",
+            Self::Tre => "TRE",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoicePluginState {
+    NotInstalled,
+    UpToDate,
+    UpdateAvailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedVoicePlugin {
+    pub kind: VoiceModKind,
+    pub mod_name: String,
+    pub mod_path: String,
+    pub source_file: String,
+    pub plugin_dll: String,
+    pub state: VoicePluginState,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceStatus {
     pub prefix_initialized: bool,
     pub protontricks_available: bool,
     pub protontricks_launch_available: bool,
+    pub protontricks_backend: Option<String>,
     pub pipewire_available: bool,
     pub audio_input: Option<String>,
     pub audio_output: Option<String>,
     pub teamspeak_executable: Option<String>,
     pub teamspeak_installed: bool,
     pub teamspeak_running: bool,
+    pub gamepad_plugin_present: bool,
     pub dark_theme_installed: bool,
+    pub voice_plugins: Vec<DetectedVoicePlugin>,
 }
 
 #[derive(Clone, Debug, Serialize)]

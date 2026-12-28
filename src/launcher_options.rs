@@ -50,6 +50,8 @@ pub struct LauncherSettings {
     pub check_repositories_on_start: bool,
     /// Ask GitHub for a newer Stepoff on every start.
     pub check_for_updates: bool,
+    /// Linux only: automatically launch TeamSpeak 3 in Arma's prefix on Start Game.
+    pub launch_teamspeak_with_arma: bool,
     pub player_profiles: Vec<String>,
     pub servers: Vec<SavedServer>,
     pub selected_server_id: Option<String>,
@@ -89,6 +91,7 @@ impl Default for LauncherSettings {
             close_on_launch: false,
             check_repositories_on_start: false,
             check_for_updates: true,
+            launch_teamspeak_with_arma: false,
             player_profiles: Vec::new(),
             servers: Vec::new(),
             selected_server_id: None,
@@ -122,6 +125,7 @@ impl LauncherSettings {
             close_on_launch: own.close_on_launch,
             check_repositories_on_start: own.check_repositories_on_start,
             check_for_updates: own.check_for_updates,
+            launch_teamspeak_with_arma: own.launch_teamspeak_with_arma,
             player_profiles: own.player_profiles,
             servers: own.servers,
             selected_server_id: own.selected_server_id,
@@ -237,12 +241,11 @@ pub(crate) fn format_command(executable: Option<&str>, arguments: &[String]) -> 
     #[cfg(windows)]
     let command_prefix = vec!["&".into(), shell_preview(executable)];
     #[cfg(target_os = "linux")]
-    let command_prefix = vec![
-        "protontricks-launch".into(),
-        "--appid".into(),
-        "107410".into(),
-        shell_preview(executable),
-    ];
+    let command_prefix = {
+        let mut prefix = crate::protontricks::preview_prefix("107410");
+        prefix.push(shell_preview(executable));
+        prefix
+    };
     command_prefix
         .into_iter()
         .chain(arguments.iter().map(|argument| shell_preview(argument)))
@@ -498,7 +501,14 @@ fn config_path() -> Result<PathBuf, String> {
     crate::persistence::config_path("launcher.toml")
 }
 fn path_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    #[cfg(windows)]
+    {
+        crate::game_launch::clean_windows_path(&path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
 }
 #[cfg(windows)]
 fn shell_preview(value: &str) -> String {

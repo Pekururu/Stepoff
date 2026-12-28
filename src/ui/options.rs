@@ -200,7 +200,7 @@ impl App {
         kit::text(
             ui,
             rect(row.left() + 70.0, row.top() + 9.0, width, 20.0),
-            plain_path(&source.path),
+            &plain_path(&source.path),
             Font::Mono.id(11.5),
             if source.enabled {
                 kit::colors().text

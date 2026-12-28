@@ -15,12 +15,16 @@ pub mod persistence;
 pub mod preset;
 #[cfg(target_os = "linux")]
 mod process;
+#[cfg(target_os = "linux")]
+pub mod protontricks;
 pub mod repository;
 pub mod repository_store;
 pub mod server_query;
 pub mod sources;
 pub mod steam;
+pub mod ts3_theme;
 pub mod ui;
 pub mod updates;
 #[cfg(target_os = "linux")]
 pub mod voice;
+pub mod voice_plugins;
