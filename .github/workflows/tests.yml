@@ -16,6 +16,12 @@ concurrency:
 jobs:
   lint:
     name: Lint on ${{ matrix.system }}
+    # Avoid duplicate CI runs when pushing to `dev`/`main` with an open PR;
+    # PRs from forks or feature branches still run here.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      (github.head_ref != 'dev' && github.head_ref != 'main')
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +41,10 @@ jobs:
 
   windows:
     name: Windows tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      (github.head_ref != 'dev' && github.head_ref != 'main')
     runs-on: windows-2025
     timeout-minutes: 40
     env:
@@ -56,6 +66,10 @@ jobs:
 
   linux:
     name: Linux tests
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      (github.head_ref != 'dev' && github.head_ref != 'main')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
