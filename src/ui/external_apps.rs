@@ -597,11 +597,13 @@ impl App {
         ) {
             self.external_job("Updating TeamSpeak companion theme", move || {
                 let result = if on {
-                    ts3_theme::remove().map(|()| "Companion theme removed".into())
+                    ts3_theme::remove().map(|()| "Companion stylepack removed".into())
                 } else {
                     ts3_theme::install(&look).map(|_| {
-                        "Companion theme & 24-icon pack installed. Pick Stepoff for Theme & Icon Pack in TeamSpeak → Tools → Options → Design"
-                            .into()
+                        format!(
+                            "Companion stylepack & {}-icon pack installed. Pick Stepoff for Theme & Icon Pack in TeamSpeak → Tools → Options → Design",
+                            ts3_theme::ICON_COUNT
+                        )
                     })
                 };
                 Some(result.map_err(Failure::from))
@@ -610,7 +612,10 @@ impl App {
         kit::text(
             ui,
             rect(left + 26.0, y + 140.0, width - 26.0, 20.0),
-            "Stepoff Companion Theme & 24-icon pack (syncs with Look & Feel)",
+            &format!(
+                "Stepoff Companion Stylepack & {}-icon pack (syncs with Look & Feel)",
+                ts3_theme::ICON_COUNT
+            ),
             Font::Medium.id(12.0),
             kit::colors().secondary,
             Align::Min,

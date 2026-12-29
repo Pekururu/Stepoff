@@ -347,7 +347,7 @@ fn teamspeak_theme_row(
             kit::colors().secondary,
         ),
         None if status.teamspeak_found => (
-            "Borderless dark skin + 24 custom icons, synced with this palette",
+            "Unified dark stylepack + full Flea-cut icon set, synced with this palette",
             kit::colors().secondary,
         ),
         None => (
