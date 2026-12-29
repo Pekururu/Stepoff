@@ -292,6 +292,60 @@ pub async fn inspect(source_url: &str) -> Result<RepositorySnapshot, RepositoryE
     })
 }
 
+/// Inspects a repository and plans a sync from a single metadata fetch so
+/// `.a3s/autoconfig`, `.a3s/sync`, `.a3s/events`, and `.a3s/serverinfo` are
+/// never downloaded or decoded twice during a check.
+pub async fn inspect_and_plan<S, F>(
+    source_url: &str,
+    destination: PathBuf,
+    full_verification: bool,
+    control: Arc<SyncControl>,
+    select_addons: S,
+    on_progress: F,
+) -> Result<(RepositorySnapshot, SyncPlan), RepositoryError>
+where
+    S: FnOnce(&RepositorySnapshot) -> Result<Vec<String>, String> + Send + 'static,
+    F: Fn(CheckProgress) + Send + 'static,
+{
+    on_progress(CheckProgress {
+        phase: CheckPhase::Metadata,
+        addon: None,
+        checked_files: 0,
+        total_files: 0,
+        checked_bytes: 0,
+        total_bytes: 0,
+    });
+    let endpoint = download_autoconfig(source_url).await?;
+    let transfer = make_transfer_endpoint(&endpoint)?;
+    tokio::task::spawn_blocking(move || {
+        let root = Directory::open(&destination).map_err(local_error)?;
+        let _lock = root.lock().map_err(local_error)?;
+        control.checkpoint()?;
+        let (mut manifest, published_modsets) = fetch_repository_metadata(&transfer)?;
+        let snapshot = RepositorySnapshot {
+            repository: endpoint.info,
+            manifest: manifest.summary.clone(),
+            published_modsets,
+            published_servers: endpoint.servers,
+            addons: build_addon_catalog(&manifest.entries),
+        };
+        let selected_addons = select_addons(&snapshot).map_err(RepositoryError::Unsupported)?;
+        manifest.place_addons(&destination);
+        let mut plan = build_sync_plan_controlled(
+            &manifest,
+            &selected_addons,
+            &root,
+            full_verification,
+            &control,
+            &on_progress,
+        )?;
+        plan.extra_files = find_extra_files(&manifest, &plan.resolved_addons, &destination);
+        Ok((snapshot, plan))
+    })
+    .await
+    .map_err(|error| RepositoryError::Local(error.to_string()))?
+}
+
 pub async fn plan_sync<F: Fn(CheckProgress) + Send + 'static>(
     source_url: &str,
     selected_addons: Vec<String>,
@@ -425,12 +479,18 @@ fn remove_files(
     destination: &Path,
     files: &[ExtraFile],
 ) -> Result<usize, RepositoryError> {
+    let mut touched_dirs = std::collections::HashSet::new();
     for file in files {
         let path = Path::new(&file.relative_path);
         if !inside_addon(path) {
             return Err(RepositoryError::UnsafePath(file.relative_path.clone()));
         }
-        match root.remove(path) {
+        match root.remove_unsynced(path) {
+            Ok(()) => {
+                if let Some(parent) = path.parent() {
+                    touched_dirs.insert(parent.to_path_buf());
+                }
+            }
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(RepositoryError::Local(format!(
                     "{}: {error}",
@@ -445,6 +505,9 @@ fn remove_files(
             .skip(1)
             .take_while(|folder| inside_addon(folder))
             .try_for_each(|folder| std::fs::remove_dir(destination.join(folder)));
+    }
+    for dir in touched_dirs {
+        let _ = root.sync_directory(&dir);
     }
     Ok(files.len())
 }

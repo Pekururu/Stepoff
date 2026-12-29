@@ -236,13 +236,36 @@ pub(super) fn build_sync_plan_controlled<F: Fn(CheckProgress)>(
     let mut verdicts = Vec::with_capacity(selected_entries.len());
     let mut to_hash: Vec<usize> = Vec::new();
     let mut stamps: Vec<Option<(i64, u32)>> = vec![None; selected_entries.len()];
-    for (index, entry) in selected_entries.iter().enumerate() {
-        control.checkpoint()?;
-        verdicts.push(
-            match destination
-                .read(&entry.local_path)
-                .and_then(|file| file.metadata())
-            {
+    // Cache pinned parent directory handles per subfolder for this check pass
+    // so thousands of files in the same addon folder do not reopen every
+    // ancestor directory handle on every file.
+    {
+        let mut parent_dirs: HashMap<&Path, Option<Directory>> = HashMap::new();
+        for (index, entry) in selected_entries.iter().enumerate() {
+            control.checkpoint()?;
+            let metadata_result = match (entry.local_path.parent(), entry.local_path.file_name()) {
+                (Some(parent), Some(file_name)) if !parent.as_os_str().is_empty() => {
+                    if !parent_dirs.contains_key(parent) {
+                        match destination.directory(parent, false) {
+                            Ok(dir) => {
+                                parent_dirs.insert(parent, Some(dir));
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                parent_dirs.insert(parent, None);
+                            }
+                            Err(error) => return Err(RepositoryError::Local(error.to_string())),
+                        }
+                    }
+                    match parent_dirs.get(parent).and_then(Option::as_ref) {
+                        Some(dir) => dir.read_child(file_name).and_then(|file| file.metadata()),
+                        None => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+                    }
+                }
+                _ => destination
+                    .read(&entry.local_path)
+                    .and_then(|file| file.metadata()),
+            };
+            verdicts.push(match metadata_result {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     Verdict::Act(SyncAction::Download)
                 }
@@ -276,8 +299,8 @@ pub(super) fn build_sync_plan_controlled<F: Fn(CheckProgress)>(
                     None if entry.size == 0 => Verdict::Verified,
                     None => Verdict::Act(SyncAction::Replace),
                 },
-            },
-        );
+            });
+        }
     }
 
     let settled = total_files - to_hash.len();

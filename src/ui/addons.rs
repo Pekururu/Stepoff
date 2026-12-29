@@ -334,7 +334,7 @@ impl App {
             .show(ui, rect(176.0, top, 96.0, 36.0))
             .clicked()
         {
-            self.scan();
+            self.scan_fresh();
         }
         let shift = body.right() - 1260.0;
         kit::caption(

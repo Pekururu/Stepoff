@@ -132,7 +132,7 @@ enum Event {
     Scanned(u64, Box<Result<Scan, String>>),
     Environment(Box<LauncherEnvironment>, Vec<String>),
     Arma3Sync(PathBuf),
-    Measured(u64, String, Measure),
+    MeasuredBatch(u64, Vec<(String, Measure)>),
     MeasureDone(u64),
     Launching(game_launch::LaunchStep),
     Launched(Result<(), String>),
@@ -408,8 +408,18 @@ impl App {
         self.cached_preview.as_deref().unwrap_or_default()
     }
 
-    /// Rescans sources, DLC and the game install, then measures folder sizes.
+    /// Rescans sources, DLC and the game install, reusing cached folder sizes
+    /// for unchanged mods.
     fn scan(&mut self) {
+        self.scan_with(true);
+    }
+
+    /// Rescans and re-measures every addon folder from disk, refreshing the cache.
+    pub(super) fn scan_fresh(&mut self) {
+        self.scan_with(false);
+    }
+
+    fn scan_with(&mut self, use_cache: bool) {
         self.generation += 1;
         self.scanning = true;
         self.measuring = true;
@@ -470,13 +480,89 @@ impl App {
                 })
                 .unwrap_or_default();
             worker.send(Event::Scanned(generation, Box::new(result)));
+
+            let mut cache = sources::MeasureCache::load();
+            let mut cached_batch = Vec::new();
+            let mut uncached = Vec::new();
             for (id, path) in folders {
-                let path = Path::new(&path);
-                let measure = Measure {
-                    size: sources::folder_size(path),
-                    version: sources::addon_version(path),
-                };
-                worker.send(Event::Measured(generation, id, measure));
+                let stamp = sources::folder_stamp(Path::new(&path));
+                if use_cache && let Some(found) = cache.lookup(&path, stamp.as_ref()) {
+                    cached_batch.push((
+                        id,
+                        Measure {
+                            size: found.size,
+                            version: found.version,
+                        },
+                    ));
+                } else {
+                    uncached.push((id, path, stamp));
+                }
+            }
+            if !cached_batch.is_empty() {
+                worker.send(Event::MeasuredBatch(generation, cached_batch));
+            }
+            if !uncached.is_empty() {
+                let cursor = std::sync::atomic::AtomicUsize::new(0);
+                let pending = std::sync::Mutex::new((Vec::new(), Instant::now()));
+                let measured_cache = std::sync::Mutex::new(Vec::with_capacity(uncached.len()));
+                let workers = std::thread::available_parallelism()
+                    .map(|count| count.get())
+                    .unwrap_or(2)
+                    .min(4)
+                    .min(uncached.len());
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| {
+                            loop {
+                                let index =
+                                    cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some((id, path, stamp)) = uncached.get(index) else {
+                                    break;
+                                };
+                                let folder = Path::new(path);
+                                let measured = sources::FolderMeasure {
+                                    size: sources::folder_size(folder),
+                                    version: sources::addon_version(folder),
+                                };
+                                let ui_measure = Measure {
+                                    size: measured.size,
+                                    version: measured.version.clone(),
+                                };
+                                if let Ok(mut entries) = measured_cache.lock() {
+                                    entries.push((path.clone(), stamp.clone(), measured));
+                                }
+                                let flush = if let Ok(mut batch) = pending.lock() {
+                                    batch.0.push((id.clone(), ui_measure));
+                                    if batch.1.elapsed() >= Duration::from_millis(80) {
+                                        batch.1 = Instant::now();
+                                        Some(std::mem::take(&mut batch.0))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some(batch) = flush {
+                                    worker.send(Event::MeasuredBatch(generation, batch));
+                                }
+                            }
+                        });
+                    }
+                });
+                if let Ok(mut batch) = pending.lock()
+                    && !batch.0.is_empty()
+                {
+                    worker.send(Event::MeasuredBatch(
+                        generation,
+                        std::mem::take(&mut batch.0),
+                    ));
+                }
+                if let Ok(entries) = measured_cache.into_inner() {
+                    for (path, stamp, measured) in entries {
+                        cache.remember(&path, stamp, measured);
+                    }
+                }
+                cache.save();
             }
             worker.send(Event::MeasureDone(generation));
         });
@@ -511,14 +597,16 @@ impl App {
                         Err(error) => self.report(Err(error)),
                     }
                 }
-                Event::Measured(generation, id, measure) if generation == self.generation => {
-                    self.measures.insert(id, measure);
+                Event::MeasuredBatch(generation, batch) if generation == self.generation => {
+                    for (id, measure) in batch {
+                        self.measures.insert(id, measure);
+                    }
                     self.measures_version += 1;
                 }
                 Event::MeasureDone(generation) if generation == self.generation => {
                     self.measuring = false;
                 }
-                Event::Scanned(..) | Event::Measured(..) | Event::MeasureDone(_) => {}
+                Event::Scanned(..) | Event::MeasuredBatch(..) | Event::MeasureDone(_) => {}
                 Event::Environment(environment, allocators) => {
                     self.options.environment = *environment;
                     self.allocators = allocators;
@@ -1082,7 +1170,7 @@ impl App {
             self.open_path(&path);
         }
         if ui.button("Rescan addons").clicked() {
-            self.scan();
+            self.scan_fresh();
         }
         if ui.button("Import from Arma3Sync").clicked() {
             self.open_import(None);
@@ -1333,7 +1421,7 @@ impl App {
             };
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F5)) {
-            self.scan();
+            self.scan_fresh();
         }
         let dropped = ctx.input(|input| {
             let files = &input.raw.dropped_files;

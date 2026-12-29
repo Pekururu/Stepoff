@@ -1,3 +1,3 @@
-Smaller downloads: Release optimization and trimmed dependencies cut installer and package sizes.
-Faster large modlists: Eliminated per-frame UI list cloning, re-sorting, and excessive repaints.
-Snappier startup & lower CPU: Deduplicated Steam/mod scans and replaced Windows polling subprocesses.
+Faster repository sync: Single-pass checks, batched disk syncs, and cached folder handles.
+Lower RAM & smaller downloads: Subsetted fonts, optimized backdrop, and compact zsync buffers.
+Instant repeat startup sizes: Cached and parallelized addon folder size & version scans.

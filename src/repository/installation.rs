@@ -71,6 +71,7 @@ fn recover_install_reporting(
     }
     let pending: Vec<PendingFile> = serde_json::from_reader(file)
         .map_err(|error| RepositoryError::Sync(format!("invalid install journal: {error}")))?;
+    let mut touched_dirs = std::collections::HashSet::new();
     for (index, entry) in pending.iter().enumerate() {
         if !inside_addon(&entry.target) || !entry.staged.starts_with(".armasync/staging") {
             return Err(RepositoryError::UnsafePath(
@@ -90,8 +91,11 @@ fn recover_install_reporting(
                         control,
                     )?;
                 }
-                root.rename(&entry.staged, &entry.target)
+                root.rename_unsynced(&entry.staged, &entry.target)
                     .map_err(local_error)?;
+                if let Some(parent) = entry.target.parent() {
+                    touched_dirs.insert(parent.to_path_buf());
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 verify_file(
@@ -105,6 +109,12 @@ fn recover_install_reporting(
             Err(error) => return Err(local_error(error)),
         }
         report(index + 1, pending.len(), &entry.target);
+    }
+    if !touched_dirs.is_empty() {
+        touched_dirs.insert(PathBuf::from(".armasync/staging"));
+        for dir in touched_dirs {
+            let _ = root.sync_directory(&dir);
+        }
     }
     root.remove(Path::new(JOURNAL)).map_err(local_error)
 }
@@ -169,12 +179,12 @@ where
         let staged = staging_path(entry);
         if verify_file(root, &staged, entry.size, entry.sha1.as_deref(), control).is_err() {
             control.checkpoint()?;
-            match root.remove(&staged) {
+            match root.remove_unsynced(&staged) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(local_error(error)),
             }
-            match root.remove(&staged.with_extension("part")) {
+            match root.remove_unsynced(&staged.with_extension("part")) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(local_error(error)),

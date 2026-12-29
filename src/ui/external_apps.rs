@@ -232,9 +232,7 @@ fn setup_result(result: Result<RuntimeSetupResult, String>) -> Result<String, Fa
 
 #[cfg(target_os = "linux")]
 fn block_on<T>(task: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    tokio::runtime::Runtime::new()
-        .map_err(|error| error.to_string())?
-        .block_on(task)
+    crate::runtime().block_on(task)
 }
 
 impl App {

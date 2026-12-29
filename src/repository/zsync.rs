@@ -154,14 +154,18 @@ pub(super) fn match_blocks(
 ) -> Result<Vec<Option<u64>>, RepositoryError> {
     let size = control.block_size;
     let mask = control.weak_mask();
-    let mut found = vec![None; control.block_count()];
-    let mut blocks_by_weak: HashMap<u32, Vec<usize>> = HashMap::new();
+    let block_count = control.block_count();
+    let mut found = vec![None; block_count];
+    // Flat sorted `(weak, block_index)` pairs use ~4-6x less RAM and zero
+    // per-bucket heap allocations compared to `HashMap<u32, Vec<usize>>`.
+    let mut weak_index: Vec<(u32, u32)> = Vec::with_capacity(block_count);
     let mut filter = vec![0u64; (1 << FILTER_BITS) / 64];
-    for (block, weak) in control.weak.iter().enumerate() {
-        blocks_by_weak.entry(*weak).or_default().push(block);
-        let slot = filter_slot(*weak);
+    for (block, &weak) in control.weak.iter().enumerate() {
+        weak_index.push((weak, block as u32));
+        let slot = filter_slot(weak);
         filter[slot / 64] |= 1 << (slot % 64);
     }
+    weak_index.sort_unstable_by_key(|&(weak, _)| weak);
 
     let mut buffer = vec![0u8; SCAN_CHUNK + size];
     let (mut start, mut filled, mut base) = (0usize, 0usize, 0u64);
@@ -190,21 +194,24 @@ pub(super) fn match_blocks(
         let (a, b) = *sums.get_or_insert_with(|| rolling_sum(window));
         let key = ((u32::from(a) << 16) | u32::from(b)) & mask;
         let slot = filter_slot(key);
-        if filter[slot / 64] & (1 << (slot % 64)) != 0
-            && let Some(candidates) = blocks_by_weak.get(&key)
-        {
-            let digest = Md4::digest(window);
-            let mut matched = false;
-            for block in candidates {
-                if control.strong(*block) == &digest[..control.checksum_bytes] {
-                    found[*block].get_or_insert(base + start as u64);
-                    matched = true;
+        if filter[slot / 64] & (1 << (slot % 64)) != 0 {
+            let mut pos = weak_index.partition_point(|&(weak, _)| weak < key);
+            if pos < weak_index.len() && weak_index[pos].0 == key {
+                let digest = Md4::digest(window);
+                let mut matched = false;
+                while pos < weak_index.len() && weak_index[pos].0 == key {
+                    let block = weak_index[pos].1 as usize;
+                    if control.strong(block) == &digest[..control.checksum_bytes] {
+                        found[block].get_or_insert(base + start as u64);
+                        matched = true;
+                    }
+                    pos += 1;
                 }
-            }
-            if matched {
-                start += size;
-                sums = None;
-                continue;
+                if matched {
+                    start += size;
+                    sums = None;
+                    continue;
+                }
             }
         }
         if filled - start == size {
@@ -344,7 +351,7 @@ pub(super) fn build_partial(
             |count| on_bytes(count as u64),
         )?;
     }
-    file.sync_all().map_err(local_error)?;
+    file.flush().map_err(local_error)?;
     Ok(true)
 }
 
