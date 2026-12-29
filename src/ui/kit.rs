@@ -445,9 +445,10 @@ pub fn text(ui: &Ui, rect: Rect, value: &str, font: FontId, color: Color32, alig
 
 /// Wrapped text from the top of `rect`; keep `rect` tall enough for it.
 pub fn paragraph(ui: &Ui, rect: Rect, value: &str, color: Color32) {
+    let translated = crate::i18n::tr(value);
     let galley = ui.fonts(|fonts| {
         fonts.layout(
-            value.to_owned(),
+            translated.into_owned(),
             Font::Regular.id(12.0),
             color,
             rect.width(),
@@ -465,8 +466,9 @@ pub fn tracked(
     align: Align,
     spacing: f32,
 ) -> f32 {
+    let translated = crate::i18n::tr(value);
     let mut job = LayoutJob::single_section(
-        value.to_owned(),
+        translated.into_owned(),
         egui::TextFormat {
             font_id: font,
             color,
@@ -489,10 +491,11 @@ pub fn tracked(
 
 /// Small tracked capitals: toolbar summaries and the status footer.
 pub fn caption(ui: &Ui, rect: Rect, value: &str, align: Align) {
+    let translated = crate::i18n::tr(value);
     tracked(
         ui,
         rect,
-        &value.to_uppercase(),
+        &translated.to_uppercase(),
         Font::Medium.id(11.0),
         colors().secondary,
         align,
@@ -670,6 +673,7 @@ impl Button<'_> {
             (false, true) => colors().text,
             (false, false) => colors().muted,
         };
+        let shown_label = crate::i18n::tr(self.label);
         if self.icon_only {
             if let Some(name) = self.icon {
                 let color = if self.enabled {
@@ -685,7 +689,7 @@ impl Button<'_> {
                 );
             }
             focus_ring(ui, rect, &response);
-            return response.on_hover_text(self.label);
+            return response.on_hover_text(shown_label.as_ref());
         }
         let font = if self.primary {
             Font::Semi.id(self.size + 0.5)
@@ -695,7 +699,7 @@ impl Button<'_> {
         if let Some(name) = self.icon {
             let width = ui.fonts(|fonts| {
                 fonts
-                    .layout_no_wrap(self.label.into(), font.clone(), color)
+                    .layout_no_wrap(shown_label.as_ref().into(), font.clone(), color)
                     .size()
                     .x
             });
@@ -711,9 +715,9 @@ impl Button<'_> {
                 },
             );
             let label = Rect::from_min_max(pos2(left + 20.0, rect.top()), rect.max);
-            text(ui, label, self.label, font, color, Align::Min);
+            text(ui, label, shown_label.as_ref(), font, color, Align::Min);
         } else {
-            text(ui, rect, self.label, font, color, Align::Center);
+            text(ui, rect, shown_label.as_ref(), font, color, Align::Center);
         }
         focus_ring(ui, rect, &response);
         response
@@ -901,7 +905,11 @@ pub fn select(
             ui.set_min_width(menu_width);
             let mut draw = |ui: &mut Ui| {
                 for (index, option) in options.iter().enumerate() {
-                    if ui.selectable_label(option == value, option).clicked() {
+                    let display = crate::i18n::tr(option);
+                    if ui
+                        .selectable_label(option == value, display.as_ref())
+                        .clicked()
+                    {
                         picked = Some(index);
                     }
                 }

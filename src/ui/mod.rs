@@ -1572,6 +1572,7 @@ impl App {
     }
 
     fn tools_menu(&mut self, ui: &mut Ui) {
+        let t = crate::i18n::tr;
         let game = self
             .options
             .environment
@@ -1579,45 +1580,54 @@ impl App {
             .clone()
             .map(PathBuf::from);
         if ui
-            .add_enabled(game.is_some(), egui::Button::new("Open Arma 3 folder"))
+            .add_enabled(
+                game.is_some(),
+                egui::Button::new(t("Open Arma 3 folder").as_ref()),
+            )
             .clicked()
             && let Some(game) = game
         {
             self.open_path(&game);
         }
-        if ui.button("Open settings folder").clicked()
+        if ui.button(t("Open settings folder").as_ref()).clicked()
             && let Ok(path) = crate::persistence::config_path("")
         {
             self.open_path(&path);
         }
-        if ui.button("Rescan addons").clicked() {
+        if ui.button(t("Rescan addons").as_ref()).clicked() {
             self.scan_fresh();
         }
-        if ui.button("Import from Arma3Sync").clicked() {
+        if ui.button(t("Import from Arma3Sync").as_ref()).clicked() {
             self.open_import(None);
         }
         ui.separator();
-        if ui.button("RPT Log Viewer").clicked() {
+        if ui.button(t("RPT Log Viewer").as_ref()).clicked() {
             self.open_rpt_viewer();
         }
-        if ui.button("Custom External Apps").clicked() {
+        if ui.button(t("Custom External Apps").as_ref()).clicked() {
             self.open_custom_apps();
         }
         ui.separator();
-        if ui.button("Import Steam Collection…").clicked() {
+        if ui.button(t("Import Steam Collection…").as_ref()).clicked() {
             self.dialog = Some(dialogs::Dialog::WorkshopCollection(Default::default()));
         }
-        if ui.button("Export Unit Bundle (.stepoff)…").clicked() {
+        if ui
+            .button(t("Export Unit Bundle (.stepoff)…").as_ref())
+            .clicked()
+        {
             self.export_unit_bundle();
         }
-        if ui.button("Import Unit Bundle (.stepoff)…").clicked() {
+        if ui
+            .button(t("Import Unit Bundle (.stepoff)…").as_ref())
+            .clicked()
+        {
             self.import_unit_bundle_dialog();
         }
         ui.separator();
-        if ui.button("Backup Config…").clicked() {
+        if ui.button(t("Backup Config…").as_ref()).clicked() {
             self.export_config_backup();
         }
-        if ui.button("Restore Config…").clicked() {
+        if ui.button(t("Restore Config…").as_ref()).clicked() {
             self.restore_config_backup_dialog();
         }
     }
@@ -1816,7 +1826,10 @@ impl App {
                     draw_profiles(ui);
                 }
                 ui.separator();
-                if ui.selectable_label(false, "Manage profiles…").clicked() {
+                if ui
+                    .selectable_label(false, crate::i18n::tr("Manage profiles…").as_ref())
+                    .clicked()
+                {
                     picked_profile = Some(PickedProfile::Manage);
                 }
             });
@@ -1877,7 +1890,10 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_min_width((target_rect.width() - 10.0).max(260.0));
                         let is_main = selected_server.is_none() && selected_mission.is_none();
-                        if ui.selectable_label(is_main, "Main menu").clicked() {
+                        if ui
+                            .selectable_label(is_main, crate::i18n::tr("Main menu").as_ref())
+                            .clicked()
+                        {
                             picked_target = Some(PickedTarget::MainMenu);
                         }
                         if !self.options.settings.servers.is_empty() {
@@ -1906,14 +1922,20 @@ impl App {
                         if let Some(mission_path) = selected_mission.as_deref()
                             && selected_server.is_none()
                             && let Some(parent) = Path::new(mission_path).parent()
-                            && ui.button("Open selected mission folder").clicked()
+                            && ui
+                                .button(crate::i18n::tr("Open selected mission folder").as_ref())
+                                .clicked()
                         {
                             open_mission_dir = Some(parent.to_path_buf());
                         }
                         ui.separator();
                         let mut mp = include_mp;
                         if ui
-                            .checkbox(&mut mp, "Include multiplayer missions (mpmissions)")
+                            .checkbox(
+                                &mut mp,
+                                crate::i18n::tr("Include multiplayer missions (mpmissions)")
+                                    .as_ref(),
+                            )
                             .changed()
                         {
                             toggle_mp = Some(mp);
@@ -1922,7 +1944,10 @@ impl App {
                         if ui
                             .checkbox(
                                 &mut dev,
-                                "Auto-enable dev flags for Eden (-showScriptErrors, -filePatching)",
+                                crate::i18n::tr(
+                                    "Auto-enable dev flags for Eden (-showScriptErrors, -filePatching)",
+                                )
+                                .as_ref(),
                             )
                             .changed()
                         {

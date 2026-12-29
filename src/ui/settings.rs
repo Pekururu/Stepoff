@@ -70,6 +70,7 @@ impl App {
         mut form: SettingsForm,
     ) -> Option<Dialog> {
         let before_look = form.look;
+        let before_language = form.language.clone();
         let mut answer = Answer::Open;
         let mut ts3_action: Option<bool> = None;
         let mut open_languages_dir = false;
@@ -118,6 +119,9 @@ impl App {
         if form.look != before_look {
             kit::apply_look(ctx, &form.look);
         }
+        if form.language != before_language {
+            crate::i18n::set_language(&form.language);
+        }
         if let Some(install) = ts3_action {
             form.ts3_notice = Some(if install {
                 crate::ts3_theme::install(&form.look).map(|_| {
@@ -136,6 +140,7 @@ impl App {
         };
         if !kept {
             kit::apply_look(ctx, &self.look);
+            crate::i18n::set_language(&self.options.settings.language);
         }
         None
     }
