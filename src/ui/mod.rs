@@ -1,6 +1,7 @@
 mod addons;
 mod dialogs;
 mod external_apps;
+mod flags;
 mod import;
 mod kit;
 mod launcher;
@@ -16,7 +17,7 @@ mod trail;
 mod welcome;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
@@ -148,7 +149,11 @@ enum Event {
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
     Preset(presets::Event),
+    WorkshopCollection(Result<crate::preset::Preset, String>),
+    BundleImported(Result<String, String>),
+    ConfigRestored(Result<usize, String>),
     Server(String, Result<ServerStatus, String>),
+    ServerPlayers(String, Result<Vec<server_query::ServerPlayer>, String>),
     ServerCompatibility(String, CompatibilityReport),
     ExternalApps(external_apps::Event),
     ExternalAppsRunning(bool),
@@ -229,10 +234,23 @@ pub struct App {
     /// A newer Stepoff, and whether it is being downloaded.
     update: Option<Update>,
     updating: bool,
+    instance: Option<crate::single_instance::PrimaryInstance>,
+    pending_open_file: Option<PathBuf>,
+    pending_auto_launch: bool,
+    window_geometry: crate::window_state::WindowState,
+    window_dirty_since: Option<Instant>,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
+        Self::new_with_startup(ctx, None, crate::cli::StartupRequest::default())
+    }
+
+    pub fn new_with_startup(
+        ctx: &egui::Context,
+        instance: Option<crate::single_instance::PrimaryInstance>,
+        startup: crate::cli::StartupRequest,
+    ) -> Self {
         kit::install(ctx);
         let mut errors = Vec::new();
         let groups = load(addon_groups::list(), &mut errors);
@@ -241,7 +259,9 @@ impl App {
         let settings = load(launcher_options::load(), &mut errors);
         let saved_repositories = load(crate::repository_store::list(), &mut errors);
         let look = load(crate::look::load(), &mut errors);
+        crate::i18n::set_language(&settings.language);
         kit::apply_look(ctx, &look);
+        let window_geometry = crate::window_state::load();
         let (sender, receiver) = mpsc::channel();
         let config_error = (!errors.is_empty()).then(|| errors.join(" · "));
         let check_on_start = settings.check_repositories_on_start;
@@ -307,6 +327,11 @@ impl App {
             look,
             update: None,
             updating: false,
+            instance,
+            pending_open_file: startup.open_file,
+            pending_auto_launch: startup.auto_launch,
+            window_geometry,
+            window_dirty_since: None,
             config_error,
         };
         for group in &app.groups {
@@ -334,8 +359,21 @@ impl App {
             welcome::Start::Updated => app.dialog = Some(dialogs::Dialog::News),
             welcome::Start::Usual => {}
         }
+        if let Some(profile_name) = startup.profile {
+            if let Some(found) = app
+                .profiles
+                .profiles
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&profile_name))
+                .map(|p| p.id.clone())
+            {
+                app.switch_profile(&found);
+            } else {
+                app.report(Err(format!("Launcher profile '{profile_name}' not found")));
+            }
+        }
         app.scan();
-        if check_on_start {
+        if check_on_start || startup.sync_all {
             app.check_all();
         }
         if app.options.settings.check_for_updates
@@ -701,7 +739,36 @@ impl App {
                 Event::Folder(_, None) => {}
                 Event::Repository(event) => self.repository_event(event),
                 Event::Preset(event) => self.preset_event(event),
+                Event::WorkshopCollection(result) => {
+                    if let Some(dialogs::Dialog::WorkshopCollection(form)) = &mut self.dialog {
+                        form.busy = false;
+                        match result {
+                            Ok(preset) => {
+                                self.dialog = None;
+                                self.preset_event(presets::Event::Opened(Ok(preset)));
+                            }
+                            Err(error) => form.error = Some(error),
+                        }
+                    } else if let Ok(preset) = result {
+                        self.preset_event(presets::Event::Opened(Ok(preset)));
+                    }
+                }
+                Event::BundleImported(result) => {
+                    self.reload_saved_state();
+                    self.report(result);
+                }
+                Event::ConfigRestored(result) => match result {
+                    Ok(count) => {
+                        self.reload_saved_state();
+                        self.report(Ok(format!(
+                            "Restored {} from backup",
+                            kit::count(count, "config file")
+                        )));
+                    }
+                    Err(error) => self.report(Err(error)),
+                },
                 Event::Server(server, result) => self.online.set_status(server, result),
+                Event::ServerPlayers(server, result) => self.online.set_players(server, result),
                 Event::ServerCompatibility(server_id, report) => {
                     let message = report.summary();
                     let has_issues = report.has_issues();
@@ -790,7 +857,7 @@ impl App {
         });
     }
 
-    fn open_path(&mut self, path: &Path) {
+    pub(super) fn open_path(&mut self, path: &Path) {
         if !path.exists() {
             self.report(Err(format!("Not found: {}", path.display())));
             return;
@@ -859,19 +926,178 @@ impl App {
     }
 
     /// Problems that would stop or degrade this load order.
-    fn conflicts(&self) -> Option<String> {
-        let missing = self.modline.iter().filter(|id| self.is_missing(id)).count();
-        if missing > 0 {
-            return Some(format!("{missing} missing"));
+    pub(super) fn conflicts(&self) -> Option<String> {
+        self.conflicts_detail().map(|(label, _)| label)
+    }
+
+    pub(super) fn conflicts_detail(&self) -> Option<(String, String)> {
+        let missing: Vec<&str> = self
+            .modline
+            .iter()
+            .filter(|id| self.is_missing(id))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            let detail = format!(
+                "Missing from disk ({}):\n{}",
+                missing.len(),
+                missing
+                    .iter()
+                    .take(10)
+                    .map(|id| format!("• {}", id.strip_prefix("path:").unwrap_or(id)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            return Some((format!("{} missing", missing.len()), detail));
         }
-        let mut names = HashSet::new();
-        let duplicates = self
+
+        let active: Vec<&DiscoveredAddon> = self
             .modline
             .iter()
             .filter_map(|id| self.addon(id))
-            .filter(|addon| !names.insert(addon.folder.to_lowercase()))
-            .count();
-        (duplicates > 0).then(|| kit::count(duplicates, "duplicate"))
+            .collect();
+        conflict_report(&active)
+    }
+
+    /// Creates or updates a `Server: <name>` addon group matching all locally
+    /// installed mods/DLCs from a server's `A2S_RULES` report, activates it,
+    /// and opens the Missing dialog for any server mods not installed locally.
+    pub(super) fn match_server_mods(&mut self, server_name: &str, report: &CompatibilityReport) {
+        if !self.may_save() || report.server_mods.is_empty() {
+            return;
+        }
+        let mut ids: Vec<String> = Vec::new();
+        let mut missing_items: Vec<(String, Option<String>)> = Vec::new();
+        for server_mod in &report.server_mods {
+            if server_mod.dlc {
+                let installed = u32::try_from(server_mod.steam_id).ok().and_then(|app_id| {
+                    self.dlc.dlcs.iter().find(|dlc| {
+                        dlc.app_id == app_id && matches!(dlc.status, dlc::DlcStatus::Installed)
+                    })
+                });
+                match installed {
+                    Some(dlc) => {
+                        let id = format!("dlc:{}", dlc.handle);
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    None => {
+                        let label = if server_mod.name.trim().is_empty() {
+                            format!("Creator DLC ({})", server_mod.steam_id)
+                        } else {
+                            server_mod.name.trim().to_owned()
+                        };
+                        missing_items.push((label, server_mod.web_url()));
+                    }
+                }
+            } else {
+                let norm = server_mod
+                    .name
+                    .trim()
+                    .trim_start_matches('@')
+                    .to_ascii_lowercase();
+                let found = self
+                    .catalog
+                    .iter()
+                    .find(|addon| {
+                        server_mod.steam_id > 0 && addon.workshop_id == Some(server_mod.steam_id)
+                    })
+                    .or_else(|| {
+                        (!norm.is_empty()).then(|| {
+                            self.catalog.iter().find(|addon| {
+                                addon
+                                    .name
+                                    .trim()
+                                    .trim_start_matches('@')
+                                    .to_ascii_lowercase()
+                                    == norm
+                                    || addon
+                                        .folder
+                                        .trim()
+                                        .trim_start_matches('@')
+                                        .to_ascii_lowercase()
+                                        == norm
+                            })
+                        })?
+                    });
+                match found {
+                    Some(addon) => {
+                        if !ids.contains(&addon.id) {
+                            ids.push(addon.id.clone());
+                        }
+                    }
+                    None => {
+                        let label = if server_mod.name.trim().is_empty() {
+                            format!("Workshop Mod {}", server_mod.steam_id)
+                        } else {
+                            server_mod.name.trim().to_owned()
+                        };
+                        missing_items.push((label, server_mod.web_url()));
+                    }
+                }
+            }
+        }
+        if ids.is_empty() {
+            self.report(Err(
+                "None of the server's required mods are installed locally".into(),
+            ));
+        } else {
+            let group_name = format!("Server: {server_name}");
+            let mut groups = self.groups.clone();
+            let group_id = if let Some(existing) = groups
+                .iter_mut()
+                .find(|g| g.name.eq_ignore_ascii_case(&group_name))
+            {
+                existing.addon_ids = ids;
+                existing.id.clone()
+            } else {
+                let id = new_id("group");
+                groups.push(AddonGroup {
+                    id: id.clone(),
+                    name: group_name.clone(),
+                    addon_ids: ids,
+                    source: None,
+                });
+                id
+            };
+            self.save_groups(groups);
+            let mut selection = self.selection.clone();
+            selection.active_group_ids = vec![group_id.clone()];
+            selection.disabled.remove(&group_id);
+            self.save_selection(selection);
+            self.addons.open_groups.insert(group_id);
+            self.report(Ok(format!(
+                "Activated {group_name} ({} matched, {} missing)",
+                report.server_mods.len() - missing_items.len(),
+                missing_items.len()
+            )));
+        }
+        if !missing_items.is_empty() {
+            self.dialog = Some(dialogs::Dialog::Missing(presets::Missing {
+                group: server_name.to_owned(),
+                items: missing_items,
+            }));
+        }
+    }
+
+    pub(super) fn launch_direct_connect(&mut self, direct: game_launch::DirectConnect) {
+        self.launch = Some(dialogs::Launch::new(false));
+        let addons = self.launch_inputs();
+        let profile = self.selection.player_profile.clone();
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            for (name, error) in crate::custom_apps::launch_auto_apps() {
+                worker.send(Event::Notice(Err(format!(
+                    "Could not start {name}: {error}"
+                ))));
+            }
+            let on_step = |step| worker.send(Event::Launching(step));
+            let result =
+                game_launch::launch_with_direct(addons, None, Some(direct), None, profile, on_step)
+                    .map(|_| ());
+            worker.send(Event::Launched(result));
+        });
     }
 
     /// Re-scans local Eden Editor missions for the active player profile off the UI thread.
@@ -1032,6 +1258,9 @@ impl App {
 
         self.launch = Some(dialogs::Launch::new(false));
         let addons = self.launch_inputs();
+        let ts_url = selected_server
+            .as_ref()
+            .and_then(|server| server.teamspeak_url.clone());
         let server = selected_server.map(|server| server.id);
         let mission = server
             .is_none()
@@ -1055,7 +1284,9 @@ impl App {
                     "{names} TeamSpeak plugin is missing or out of date — open External Apps to install it"
                 ))));
             } else if launch_teamspeak {
-                if let Err(error) = crate::voice_plugins::launch_if_installed_and_stopped() {
+                if let Err(error) = crate::voice_plugins::launch_if_installed_and_stopped_with_url(
+                    ts_url.as_deref(),
+                ) {
                     worker.send(Event::Notice(Err(format!(
                         "Could not start TeamSpeak: {error}"
                     ))));
@@ -1077,6 +1308,11 @@ impl App {
                     };
                     worker.send(Event::Notice(Ok(hint)));
                 }
+            }
+            for (name, error) in crate::custom_apps::launch_auto_apps() {
+                worker.send(Event::Notice(Err(format!(
+                    "Could not start {name}: {error}"
+                ))));
             }
             let on_step = |step| worker.send(Event::Launching(step));
             let result = game_launch::launch(addons, server, mission, profile, on_step).map(|_| ());
@@ -1162,7 +1398,10 @@ impl App {
         self.profile_menu(ui, rect(890.0 + right, 8.0, 150.0, 36.0));
         let tools = kit::icon_button("tools-wrench", "Tools")
             .show(ui, rect(1048.0 + right, 8.0, 34.0, 36.0));
-        egui::Popup::menu(&tools).show(|ui| self.tools_menu(ui));
+        egui::Popup::menu(&tools).show(|ui| {
+            kit::style_menu(ui);
+            self.tools_menu(ui);
+        });
         if kit::icon_button("settings", "Settings")
             .show(ui, rect(1086.0 + right, 8.0, 34.0, 36.0))
             .clicked()
@@ -1172,6 +1411,7 @@ impl App {
         let help =
             kit::icon_button("help-circle", "Help").show(ui, rect(1124.0 + right, 8.0, 34.0, 36.0));
         egui::Popup::menu(&help).show(|ui| {
+            kit::style_menu(ui);
             ui.label(format!("Stepoff {}", env!("CARGO_PKG_VERSION")));
             if ui.button("What's new").clicked() {
                 self.dialog = Some(dialogs::Dialog::News);
@@ -1281,6 +1521,8 @@ impl App {
         );
         let mut picked = None;
         egui::Popup::menu(&response).show(|ui| {
+            kit::style_menu(ui);
+            ui.set_min_width(160.0);
             if ui
                 .selectable_label(current.is_none(), "Default")
                 .on_hover_text("Let Arma use its last profile")
@@ -1337,6 +1579,7 @@ impl App {
     }
 
     fn tools_menu(&mut self, ui: &mut Ui) {
+        let t = crate::i18n::tr;
         let game = self
             .options
             .environment
@@ -1344,23 +1587,182 @@ impl App {
             .clone()
             .map(PathBuf::from);
         if ui
-            .add_enabled(game.is_some(), egui::Button::new("Open Arma 3 folder"))
+            .add_enabled(
+                game.is_some(),
+                egui::Button::new(t("Open Arma 3 folder").as_ref()),
+            )
             .clicked()
             && let Some(game) = game
         {
             self.open_path(&game);
         }
-        if ui.button("Open settings folder").clicked()
+        if ui.button(t("Open settings folder").as_ref()).clicked()
             && let Ok(path) = crate::persistence::config_path("")
         {
             self.open_path(&path);
         }
-        if ui.button("Rescan addons").clicked() {
+        if ui.button(t("Rescan addons").as_ref()).clicked() {
             self.scan_fresh();
         }
-        if ui.button("Import from Arma3Sync").clicked() {
+        if ui.button(t("Import from Arma3Sync").as_ref()).clicked() {
             self.open_import(None);
         }
+        ui.separator();
+        if ui.button(t("RPT Log Viewer").as_ref()).clicked() {
+            self.open_rpt_viewer();
+        }
+        if ui.button(t("Custom External Apps").as_ref()).clicked() {
+            self.open_custom_apps();
+        }
+        ui.separator();
+        if ui.button(t("Import Steam Collection…").as_ref()).clicked() {
+            self.dialog = Some(dialogs::Dialog::WorkshopCollection(Default::default()));
+        }
+        if ui
+            .button(t("Export Unit Bundle (.stepoff)…").as_ref())
+            .clicked()
+        {
+            self.export_unit_bundle();
+        }
+        if ui
+            .button(t("Import Unit Bundle (.stepoff)…").as_ref())
+            .clicked()
+        {
+            self.import_unit_bundle_dialog();
+        }
+        ui.separator();
+        if ui.button(t("Backup Config…").as_ref()).clicked() {
+            self.export_config_backup();
+        }
+        if ui.button(t("Restore Config…").as_ref()).clicked() {
+            self.restore_config_backup_dialog();
+        }
+    }
+
+    fn reload_saved_state(&mut self) {
+        if let Ok(groups) = addon_groups::list() {
+            self.groups = groups;
+        }
+        if let Ok(selection) = launch_selection::load() {
+            self.modline = selection.modline(&self.groups);
+            self.selection = selection;
+        }
+        if let Ok(profiles) = launcher_profiles::load() {
+            self.profiles = profiles;
+        }
+        if let Ok(settings) = launcher_options::load() {
+            crate::i18n::set_language(&settings.language);
+            self.extra_arguments = launcher::join_arguments(&settings.extra_arguments);
+            self.options.settings = settings;
+        }
+        if let Ok(repos) = crate::repository_store::list() {
+            self.repositories.saved = repos;
+        }
+        if let Ok(look) = crate::look::load() {
+            self.look = look;
+        }
+        self.invalidate_command_preview();
+        self.scan_fresh();
+    }
+
+    pub(super) fn fetch_workshop_collection(&self, input: String) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let result = crate::workshop_collection::fetch(&input);
+            worker.send(Event::WorkshopCollection(result));
+        });
+    }
+
+    fn export_unit_bundle(&self) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Export Stepoff unit bundle")
+                .add_filter("Stepoff bundle", &["stepoff", "json"])
+                .set_file_name("unit-setup.stepoff")
+                .save_file();
+            if let Some(path) = picked {
+                let result = crate::bundles::build_unit_bundle("Stepoff Unit Setup".into())
+                    .and_then(|bundle| crate::bundles::write_unit_bundle(&path, &bundle))
+                    .map(|()| format!("Exported unit bundle to {}", path.display()));
+                worker.send(Event::Notice(result));
+            }
+        });
+    }
+
+    fn import_unit_bundle_dialog(&self) {
+        let default_dest = self
+            .game
+            .clone()
+            .map(PathBuf::from)
+            .or_else(|| crate::persistence::config_path("mods").ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Import Stepoff unit bundle")
+                .add_filter("Stepoff bundle", &["stepoff", "json"])
+                .pick_file();
+            if let Some(path) = picked {
+                let result = import_bundle_file(&path, &default_dest);
+                worker.send(Event::BundleImported(result));
+            }
+        });
+    }
+
+    fn open_dropped_file(&mut self, path: &Path) {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("stepoff"))
+        {
+            let default_dest = self
+                .game
+                .clone()
+                .map(PathBuf::from)
+                .or_else(|| crate::persistence::config_path("mods").ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let result = import_bundle_file(path, &default_dest);
+            self.reload_saved_state();
+            self.report(result);
+        } else {
+            self.screen = Screen::Addons;
+            self.drop_preset(path);
+        }
+    }
+
+    fn export_config_backup(&self) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Backup Stepoff configuration")
+                .add_filter("Stepoff backup", &["json"])
+                .set_file_name("stepoff-backup.json")
+                .save_file();
+            if let Some(path) = picked {
+                let result = crate::bundles::export_config_backup(&path).map(|count| {
+                    format!(
+                        "Backed up {} to {} (passwords omitted)",
+                        kit::count(count, "config file"),
+                        path.display()
+                    )
+                });
+                worker.send(Event::Notice(result));
+            }
+        });
+    }
+
+    fn restore_config_backup_dialog(&self) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Restore Stepoff configuration backup")
+                .add_filter("Stepoff backup", &["json"])
+                .pick_file();
+            if let Some(path) = picked {
+                let result = crate::bundles::restore_config_backup(&path);
+                worker.send(Event::ConfigRestored(result));
+            }
+        });
     }
 
     fn launch_bar(&mut self, ui: &mut Ui) {
@@ -1405,11 +1807,12 @@ impl App {
         }
         let mut picked_profile = None;
         let active_profile_id = self.profiles.active.clone();
-        let profile_menu_width = (profile_rect.width() - 10.0).max(220.0);
+        let profile_menu_width = (profile_rect.width() - 18.0).max(220.0);
         egui::Popup::menu(&profile_response)
             .align(egui::RectAlign::TOP_START)
             .width(profile_menu_width)
             .show(|ui| {
+                kit::style_menu(ui);
                 ui.set_min_width(profile_menu_width);
                 let mut draw_profiles = |ui: &mut Ui| {
                     for profile in &self.profiles.profiles {
@@ -1431,7 +1834,10 @@ impl App {
                     draw_profiles(ui);
                 }
                 ui.separator();
-                if ui.selectable_label(false, "Manage profiles…").clicked() {
+                if ui
+                    .selectable_label(false, crate::i18n::tr("Manage profiles…").as_ref())
+                    .clicked()
+                {
                     picked_profile = Some(PickedProfile::Manage);
                 }
             });
@@ -1476,25 +1882,33 @@ impl App {
         }
         let mut picked_target = None;
         let mut toggle_mp = None;
+        let mut toggle_eden_dev = None;
+        let mut open_mission_dir = None;
         let include_mp = self.options.settings.include_mp_missions;
+        let auto_dev_eden = self.options.settings.auto_dev_flags_for_eden;
         let selected_server = self.selection.selected_server_id.clone();
         let selected_mission = self.selection.selected_mission.clone();
+        let target_menu_width = (target_rect.width() - 18.0).max(260.0);
         egui::Popup::menu(&response)
             .align(egui::RectAlign::TOP_START)
-            .width((target_rect.width() - 10.0).max(260.0))
+            .width(target_menu_width)
             .show(|ui| {
+                kit::style_menu(ui);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height(360.0)
+                    .max_height(380.0)
                     .show(ui, |ui| {
-                        ui.set_min_width((target_rect.width() - 10.0).max(260.0));
+                        ui.set_min_width(target_menu_width);
                         let is_main = selected_server.is_none() && selected_mission.is_none();
-                        if ui.selectable_label(is_main, "Main menu").clicked() {
+                        if ui
+                            .selectable_label(is_main, crate::i18n::tr("Main menu").as_ref())
+                            .clicked()
+                        {
                             picked_target = Some(PickedTarget::MainMenu);
                         }
                         if !self.options.settings.servers.is_empty() {
                             ui.separator();
-                            ui.weak("SERVERS");
+                            kit::menu_section(ui, "SERVERS");
                             for server in &self.options.settings.servers {
                                 let active = selected_server.as_deref() == Some(&server.id);
                                 if ui.selectable_label(active, server_label(server)).clicked() {
@@ -1503,7 +1917,7 @@ impl App {
                             }
                         }
                         ui.separator();
-                        ui.weak("LOCAL MISSIONS (EDEN EDITOR)");
+                        kit::menu_section(ui, "LOCAL MISSIONS (EDEN EDITOR)");
                         if self.missions.is_empty() {
                             ui.weak("No local missions found for this profile");
                         } else {
@@ -1515,14 +1929,41 @@ impl App {
                                 }
                             }
                         }
+                        if let Some(mission_path) = selected_mission.as_deref()
+                            && selected_server.is_none()
+                            && let Some(parent) = Path::new(mission_path).parent()
+                            && ui
+                                .button(crate::i18n::tr("Open selected mission folder").as_ref())
+                                .clicked()
+                        {
+                            open_mission_dir = Some(parent.to_path_buf());
+                        }
                         ui.separator();
                         let mut mp = include_mp;
                         if ui
-                            .checkbox(&mut mp, "Include multiplayer missions (mpmissions)")
+                            .checkbox(
+                                &mut mp,
+                                crate::i18n::tr("Include multiplayer missions (mpmissions)")
+                                    .as_ref(),
+                            )
                             .changed()
                         {
                             toggle_mp = Some(mp);
                         }
+                        let mut dev = auto_dev_eden;
+                        if ui
+                            .checkbox(
+                                &mut dev,
+                                crate::i18n::tr(
+                                    "Auto-enable dev flags for Eden (-showScriptErrors, -filePatching)",
+                                )
+                                .as_ref(),
+                            )
+                            .changed()
+                        {
+                            toggle_eden_dev = Some(dev);
+                        }
+                        ui.add_space(4.0);
                     });
             });
         match picked_target {
@@ -1531,11 +1972,19 @@ impl App {
             Some(PickedTarget::Mission(path)) => self.select_mission(Some(path)),
             None => {}
         }
+        if let Some(dir) = open_mission_dir {
+            self.open_path(&dir);
+        }
         if let Some(mp) = toggle_mp {
             let mut settings = self.options.settings.clone();
             settings.include_mp_missions = mp;
             self.save_settings(settings);
             self.refresh_missions();
+        }
+        if let Some(dev) = toggle_eden_dev {
+            let mut settings = self.options.settings.clone();
+            settings.auto_dev_flags_for_eden = dev;
+            self.save_settings(settings);
         }
         #[cfg(windows)]
         {
@@ -1775,8 +2224,7 @@ impl App {
             && !self.scanning
             && self.dialog.is_none()
         {
-            self.screen = Screen::Addons;
-            self.drop_preset(&path);
+            self.open_dropped_file(&path);
         }
     }
 }
@@ -1796,6 +2244,8 @@ impl eframe::App for App {
             self.painted = Instant::now();
         }
         self.receive();
+        self.poll_instance(ctx);
+        self.track_window_geometry(ctx);
         self.shortcuts(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(kit::colors().canvas))
@@ -1820,6 +2270,108 @@ impl eframe::App for App {
             });
         self.dialogs(ctx);
         resize_edges(ctx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.config_error.is_none() && self.window_dirty_since.take().is_some() {
+            let _ = crate::window_state::save(self.window_geometry);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn on_exit(&mut self) {
+        if self.config_error.is_none() && self.window_dirty_since.take().is_some() {
+            let _ = crate::window_state::save(self.window_geometry);
+        }
+    }
+}
+
+impl App {
+    fn poll_instance(&mut self, ctx: &egui::Context) {
+        let mut messages = Vec::new();
+        if let Some(instance) = &self.instance {
+            while let Some(msg) = instance.try_recv() {
+                messages.push(msg);
+            }
+        }
+        for msg in messages {
+            match msg {
+                crate::single_instance::InstanceMessage::Focus => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
+                crate::single_instance::InstanceMessage::OpenFile(path) => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    self.pending_open_file = Some(path);
+                }
+            }
+        }
+        if !self.scanning
+            && self.dialog.is_none()
+            && let Some(path) = self.pending_open_file.take()
+        {
+            self.open_dropped_file(&path);
+        }
+        if self.pending_auto_launch
+            && !self.scanning
+            && !self.welcome
+            && self.dialog.is_none()
+            && self.blocker.is_none()
+        {
+            self.pending_auto_launch = false;
+            self.start_game();
+        }
+    }
+
+    fn track_window_geometry(&mut self, ctx: &egui::Context) {
+        if self.instance.is_none() {
+            return;
+        }
+        let current = ctx.input(|input| {
+            let vp = input.viewport();
+            let maximized = vp.maximized.unwrap_or(false);
+            let inner = vp.inner_rect?;
+            let outer = vp.outer_rect;
+            Some(crate::window_state::WindowState {
+                width: if maximized {
+                    self.window_geometry.width
+                } else {
+                    inner.width()
+                },
+                height: if maximized {
+                    self.window_geometry.height
+                } else {
+                    inner.height()
+                },
+                x: if maximized {
+                    self.window_geometry.x
+                } else {
+                    outer.map(|r| r.left())
+                },
+                y: if maximized {
+                    self.window_geometry.y
+                } else {
+                    outer.map(|r| r.top())
+                },
+                maximized,
+            })
+        });
+        if let Some(next) = current {
+            let next = next.sanitized();
+            if !next.roughly_equal(&self.window_geometry) {
+                self.window_geometry = next;
+                self.window_dirty_since = Some(Instant::now());
+            }
+        }
+        if let Some(since) = self.window_dirty_since
+            && since.elapsed() >= Duration::from_millis(600)
+            && self.config_error.is_none()
+        {
+            let _ = crate::window_state::save(self.window_geometry);
+            self.window_dirty_since = None;
+        }
     }
 }
 
@@ -1884,4 +2436,165 @@ fn new_id(prefix: &str) -> String {
         .unwrap_or_default()
         .as_nanos();
     format!("{prefix}-{stamp:x}")
+}
+
+fn import_bundle_file(path: &Path, default_dest: &Path) -> Result<String, String> {
+    let bundle = crate::bundles::read_unit_bundle(path)?;
+    let report = crate::bundles::import_unit_bundle(&bundle, default_dest)?;
+    Ok(format!(
+        "Imported {}: {} added, {} added",
+        bundle.name,
+        kit::count(report.added_repos, "repository"),
+        kit::count(report.added_servers, "server"),
+    ))
+}
+
+/// Checks active addons for duplicate folder names, Workshop-vs-local/repo
+/// duplicates, and missing CBA_A3 dependency. Repacked mods inside custom/repo
+/// folders often reuse a template `meta.cpp` `publishedid`, so shared Workshop
+/// IDs are only flagged when a Steam Workshop mod actually collides with
+/// another source.
+fn conflict_report(active: &[&DiscoveredAddon]) -> Option<(String, String)> {
+    let mut seen_folders: HashMap<String, &DiscoveredAddon> = HashMap::new();
+    let mut duplicates: Vec<String> = Vec::new();
+    let mut has_cba = false;
+    let mut needs_cba = false;
+
+    for &addon in active {
+        let folder_lower = addon.folder.to_lowercase();
+        let name_lower = addon.name.to_lowercase();
+        if let Some(first) = seen_folders.get(&folder_lower) {
+            duplicates.push(format!(
+                "• {} (folder loaded twice: {} and {})",
+                addon_name(addon),
+                first.path,
+                addon.path
+            ));
+        } else {
+            seen_folders.insert(folder_lower.clone(), addon);
+        }
+
+        if addon.workshop_id == Some(450_814_997)
+            || folder_lower.contains("cba")
+            || name_lower.contains("cba_a3")
+            || name_lower.contains("community base addons")
+        {
+            has_cba = true;
+        }
+        if matches!(
+            addon.workshop_id,
+            Some(463_939_057 | 751_965_892 | 894_678_801)
+        ) || folder_lower == "@ace"
+            || folder_lower == "@acre2"
+            || folder_lower.contains("task_force_radio")
+            || folder_lower.contains("tfar")
+        {
+            needs_cba = true;
+        }
+    }
+
+    // Only flag Workshop ID collisions when a Steam Workshop copy is loaded
+    // alongside another source carrying that same unique Workshop ID.
+    let workshop_active: HashMap<u64, &DiscoveredAddon> = active
+        .iter()
+        .copied()
+        .filter(|a| a.source_kind == sources::SourceKind::Workshop)
+        .filter_map(|a| a.workshop_id.filter(|id| *id > 0).map(|id| (id, a)))
+        .collect();
+    if !workshop_active.is_empty() {
+        let mut non_ws_id_counts: HashMap<u64, usize> = HashMap::new();
+        for &addon in active {
+            if addon.source_kind != sources::SourceKind::Workshop
+                && let Some(id) = addon.workshop_id.filter(|id| *id > 0)
+            {
+                *non_ws_id_counts.entry(id).or_default() += 1;
+            }
+        }
+        for &addon in active {
+            if addon.source_kind != sources::SourceKind::Workshop
+                && let Some(id) = addon.workshop_id.filter(|id| *id > 0)
+                && non_ws_id_counts.get(&id).copied().unwrap_or(0) == 1
+                && let Some(ws) = workshop_active.get(&id)
+            {
+                duplicates.push(format!(
+                    "• {} and Workshop {} share Workshop ID {}",
+                    addon_name(addon),
+                    ws.name,
+                    id
+                ));
+            }
+        }
+    }
+
+    if !duplicates.is_empty() {
+        let count = duplicates.len();
+        return Some((
+            kit::count(count, "duplicate"),
+            format!("Duplicate addons active:\n{}", duplicates.join("\n")),
+        ));
+    }
+    if needs_cba && !has_cba {
+        return Some((
+            "Missing CBA_A3 dependency".into(),
+            "Active mods (such as ACE3, TFAR, or ACRE2) usually require CBA_A3.".into(),
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod conflict_tests {
+    use super::*;
+    use crate::sources::SourceKind;
+
+    fn make_addon(
+        folder: &str,
+        name: &str,
+        kind: SourceKind,
+        ws_id: Option<u64>,
+    ) -> DiscoveredAddon {
+        DiscoveredAddon {
+            id: format!("path:/mods/{folder}"),
+            name: name.into(),
+            folder: folder.into(),
+            subfolder: String::new(),
+            path: format!("/mods/{folder}"),
+            source_kind: kind,
+            source_id: "src".into(),
+            workshop_id: ws_id,
+            is_repository: kind == SourceKind::Custom,
+        }
+    }
+
+    #[test]
+    fn repacked_repo_mods_sharing_template_publishedid_are_not_duplicates() {
+        let a = make_addon("@LT_Mods", "LT Mods", SourceKind::Custom, Some(424_190_840));
+        let b = make_addon(
+            "@LT_Mods_Core",
+            "LT Core",
+            SourceKind::Custom,
+            Some(424_190_840),
+        );
+        let c = make_addon(
+            "@LT_CBA_A3",
+            "LT CBA",
+            SourceKind::Custom,
+            Some(450_814_997),
+        );
+        assert!(conflict_report(&[&a, &b, &c]).is_none());
+    }
+
+    #[test]
+    fn workshop_and_repo_copy_of_same_mod_is_flagged_as_duplicate() {
+        let repo_cba = make_addon("@CBA_A3", "CBA_A3", SourceKind::Custom, Some(450_814_997));
+        let ws_cba = make_addon(
+            "450814997",
+            "CBA_A3",
+            SourceKind::Workshop,
+            Some(450_814_997),
+        );
+        let (label, detail) = conflict_report(&[&repo_cba, &ws_cba]).unwrap();
+        assert_eq!(label, "1 duplicate");
+        assert!(detail.contains("450814997"));
+    }
 }

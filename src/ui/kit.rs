@@ -134,6 +134,22 @@ fn font_definitions(ui_font: look::UiFont) -> egui::FontDefinitions {
         .families
         .insert(FontFamily::Monospace, vec!["mono".into()]);
 
+    let cjk_fallback = cached_cjk_fallback();
+    if let Some(cjk_data) = cjk_fallback.clone() {
+        fonts.font_data.insert("cjk-fallback".into(), cjk_data);
+    }
+    let with_cjk = |mut chain: Vec<String>| -> Vec<String> {
+        if cjk_fallback.is_some() {
+            chain.push("cjk-fallback".into());
+        }
+        chain
+    };
+    if cjk_fallback.is_some()
+        && let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace)
+    {
+        mono.push("cjk-fallback".into());
+    }
+
     match ui_font {
         look::UiFont::Inter => {
             for (family, name) in [
@@ -142,7 +158,7 @@ fn font_definitions(ui_font: look::UiFont) -> egui::FontDefinitions {
                 (FontFamily::Name("semi".into()), "inter-semi"),
                 (FontFamily::Name("bold".into()), "inter-bold"),
             ] {
-                fonts.families.insert(family, vec![name.into()]);
+                fonts.families.insert(family, with_cjk(vec![name.into()]));
             }
         }
         look::UiFont::Mono => {
@@ -154,7 +170,7 @@ fn font_definitions(ui_font: look::UiFont) -> egui::FontDefinitions {
             ] {
                 fonts
                     .families
-                    .insert(family, vec!["mono".into(), "inter".into()]);
+                    .insert(family, with_cjk(vec!["mono".into(), "inter".into()]));
             }
         }
         look::UiFont::System => {
@@ -173,16 +189,18 @@ fn font_definitions(ui_font: look::UiFont) -> egui::FontDefinitions {
             }
             let has_reg = fonts.font_data.contains_key("sys-regular");
             let has_bold = fonts.font_data.contains_key("sys-bold");
-            let reg_chain = if has_reg {
+            let reg_chain = with_cjk(if has_reg {
                 vec!["sys-regular".into(), "inter".into()]
             } else {
                 vec!["inter".into()]
-            };
-            let bold_chain = if has_bold {
+            });
+            let bold_chain = with_cjk(if has_bold {
                 vec!["sys-bold".into(), "inter-bold".into()]
+            } else if has_reg {
+                vec!["sys-regular".into(), "inter".into()]
             } else {
-                reg_chain.clone()
-            };
+                vec!["inter".into()]
+            });
             fonts
                 .families
                 .insert(FontFamily::Proportional, reg_chain.clone());
@@ -198,6 +216,84 @@ fn font_definitions(ui_font: look::UiFont) -> egui::FontDefinitions {
         }
     }
     fonts
+}
+
+/// Loads a system CJK fallback font once (if installed on the OS) so Simplified
+/// Chinese, Traditional Chinese, Japanese, and Korean render cleanly without
+/// bundling multi-megabyte CJK fonts into the Stepoff binary.
+fn cached_cjk_fallback() -> Option<Arc<egui::FontData>> {
+    static CJK: LazyLock<Option<Arc<egui::FontData>>> = LazyLock::new(|| {
+        const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
+        #[cfg(windows)]
+        let candidates: &[&str] = &[
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\msjh.ttc",
+            r"C:\Windows\Fonts\YuGothR.ttc",
+            r"C:\Windows\Fonts\malgun.ttf",
+            r"C:\Windows\Fonts\simsun.ttc",
+        ];
+        #[cfg(not(windows))]
+        let candidates: &[&str] = &[
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
+            "/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Regular.otf",
+            "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+            "/usr/share/fonts/TTF/DroidSansFallbackFull.ttf",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        ];
+        let read_checked = |path: &std::path::Path| -> Option<Arc<egui::FontData>> {
+            let meta = std::fs::metadata(path).ok()?;
+            if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FONT_BYTES {
+                return None;
+            }
+            std::fs::read(path)
+                .ok()
+                .map(|bytes| Arc::new(egui::FontData::from_owned(bytes)))
+        };
+        for path in candidates {
+            if let Some(data) = read_checked(std::path::Path::new(path)) {
+                return Some(data);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            for root in ["/usr/share/fonts", "/usr/local/share/fonts"] {
+                for entry in walkdir::WalkDir::new(root)
+                    .max_depth(3)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    let is_cjk = (name.contains("cjk")
+                        || name.contains("sourcehansans")
+                        || name.contains("wqy")
+                        || name.contains("droidsansfallback")
+                        || name.contains("ipa")
+                        || name.contains("nanum"))
+                        && (name.ends_with(".ttc")
+                            || name.ends_with(".ttf")
+                            || name.ends_with(".otf"))
+                        && !name.contains("serif")
+                        && !name.contains("bold");
+                    if is_cjk && let Some(data) = read_checked(entry.path()) {
+                        return Some(data);
+                    }
+                }
+            }
+        }
+        None
+    });
+    CJK.clone()
+}
+
+/// Returns true if a system CJK fallback font was found and loaded.
+pub fn has_cjk_fallback() -> bool {
+    cached_cjk_fallback().is_some()
 }
 
 fn load_system_ui_fonts() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
@@ -248,7 +344,8 @@ pub fn install(ctx: &egui::Context) {
     style.interaction.selectable_labels = false;
     style.interaction.tooltip_delay = 0.25;
     style.spacing.button_padding = vec2(10.0, 6.0);
-    style.spacing.menu_margin = egui::Margin::same(4);
+    style.spacing.menu_margin = egui::Margin::same(8);
+    style.spacing.menu_spacing = 4.0;
     for (text, font) in [
         (egui::TextStyle::Body, Font::Regular.id(12.0)),
         (egui::TextStyle::Button, Font::Medium.id(12.0)),
@@ -445,9 +542,10 @@ pub fn text(ui: &Ui, rect: Rect, value: &str, font: FontId, color: Color32, alig
 
 /// Wrapped text from the top of `rect`; keep `rect` tall enough for it.
 pub fn paragraph(ui: &Ui, rect: Rect, value: &str, color: Color32) {
+    let translated = crate::i18n::tr(value);
     let galley = ui.fonts(|fonts| {
         fonts.layout(
-            value.to_owned(),
+            translated.into_owned(),
             Font::Regular.id(12.0),
             color,
             rect.width(),
@@ -465,8 +563,9 @@ pub fn tracked(
     align: Align,
     spacing: f32,
 ) -> f32 {
+    let translated = crate::i18n::tr(value);
     let mut job = LayoutJob::single_section(
-        value.to_owned(),
+        translated.into_owned(),
         egui::TextFormat {
             font_id: font,
             color,
@@ -489,10 +588,11 @@ pub fn tracked(
 
 /// Small tracked capitals: toolbar summaries and the status footer.
 pub fn caption(ui: &Ui, rect: Rect, value: &str, align: Align) {
+    let translated = crate::i18n::tr(value);
     tracked(
         ui,
         rect,
-        &value.to_uppercase(),
+        &translated.to_uppercase(),
         Font::Medium.id(11.0),
         colors().secondary,
         align,
@@ -670,6 +770,7 @@ impl Button<'_> {
             (false, true) => colors().text,
             (false, false) => colors().muted,
         };
+        let shown_label = crate::i18n::tr(self.label);
         if self.icon_only {
             if let Some(name) = self.icon {
                 let color = if self.enabled {
@@ -685,7 +786,7 @@ impl Button<'_> {
                 );
             }
             focus_ring(ui, rect, &response);
-            return response.on_hover_text(self.label);
+            return response.on_hover_text(shown_label.as_ref());
         }
         let font = if self.primary {
             Font::Semi.id(self.size + 0.5)
@@ -695,7 +796,7 @@ impl Button<'_> {
         if let Some(name) = self.icon {
             let width = ui.fonts(|fonts| {
                 fonts
-                    .layout_no_wrap(self.label.into(), font.clone(), color)
+                    .layout_no_wrap(shown_label.as_ref().into(), font.clone(), color)
                     .size()
                     .x
             });
@@ -711,9 +812,9 @@ impl Button<'_> {
                 },
             );
             let label = Rect::from_min_max(pos2(left + 20.0, rect.top()), rect.max);
-            text(ui, label, self.label, font, color, Align::Min);
+            text(ui, label, shown_label.as_ref(), font, color, Align::Min);
         } else {
-            text(ui, rect, self.label, font, color, Align::Center);
+            text(ui, rect, shown_label.as_ref(), font, color, Align::Center);
         }
         focus_ring(ui, rect, &response);
         response
@@ -883,6 +984,32 @@ pub fn dropdown(
     response
 }
 
+/// Gives popup and context menus comfortable breathing room instead of
+/// egui's cramped default menu spacing (`button_padding = (2, 0)`).
+pub fn style_menu(ui: &mut Ui) {
+    let spacing = &mut ui.style_mut().spacing;
+    spacing.button_padding = vec2(10.0, 5.0);
+    spacing.item_spacing = vec2(8.0, 4.0);
+    spacing.menu_margin = egui::Margin::same(8);
+}
+
+/// Opens a styled context menu on `response` with consistent Stepoff spacing.
+pub fn context_menu(response: &Response, content: impl FnOnce(&mut Ui)) {
+    response.context_menu(|ui| {
+        style_menu(ui);
+        content(ui);
+    });
+}
+
+/// Subtle uppercase section label inside a popup menu, aligned with padded items.
+pub fn menu_section(ui: &mut Ui, title: &str) {
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.weak(crate::i18n::tr(title).as_ref());
+    });
+}
+
 /// Dropdown whose menu lists `options`; returns the newly picked index.
 pub fn select(
     ui: &Ui,
@@ -894,30 +1021,33 @@ pub fn select(
 ) -> Option<usize> {
     let response = dropdown(ui, rect, label, value, status);
     let mut picked = None;
-    egui::Popup::menu(&response)
-        .width(rect.width() - 10.0)
-        .show(|ui| {
-            let menu_width = rect.width() - 10.0;
-            ui.set_min_width(menu_width);
-            let mut draw = |ui: &mut Ui| {
-                for (index, option) in options.iter().enumerate() {
-                    if ui.selectable_label(option == value, option).clicked() {
-                        picked = Some(index);
-                    }
+    let menu_width = (rect.width() - 18.0).max(160.0);
+    egui::Popup::menu(&response).width(menu_width).show(|ui| {
+        style_menu(ui);
+        ui.set_min_width(menu_width);
+        let mut draw = |ui: &mut Ui| {
+            for (index, option) in options.iter().enumerate() {
+                let display = crate::i18n::tr(option);
+                if ui
+                    .selectable_label(option == value, display.as_ref())
+                    .clicked()
+                {
+                    picked = Some(index);
                 }
-            };
-            if options.len() > 12 {
-                egui::ScrollArea::vertical()
-                    .min_scrolled_height(320.0)
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        ui.set_min_width(menu_width);
-                        draw(ui);
-                    });
-            } else {
-                draw(ui);
             }
-        });
+        };
+        if options.len() > 12 {
+            egui::ScrollArea::vertical()
+                .min_scrolled_height(320.0)
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(menu_width);
+                    draw(ui);
+                });
+        } else {
+            draw(ui);
+        }
+    });
     picked
 }
 

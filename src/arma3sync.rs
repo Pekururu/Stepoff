@@ -367,6 +367,7 @@ impl Settings {
                     .unwrap_or_default(),
                 password: optional_string_field(server, "password")
                     .filter(|password| !password.is_empty()),
+                teamspeak_url: None,
             });
         }
     }
@@ -534,6 +535,7 @@ impl Repository {
     fn address(&self) -> Result<String, String> {
         let (scheme, file) = match self.protocol.as_str() {
             "FTP" => ("ftp", ""),
+            "HTTP" => ("http", "/.a3s/autoconfig"),
             "HTTPS" => ("https", "/.a3s/autoconfig"),
             other => return Err(format!("Stepoff cannot sync over {other}")),
         };

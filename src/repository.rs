@@ -282,6 +282,16 @@ fn inside_addon(path: &Path) -> bool {
 
 pub async fn inspect(source_url: &str) -> Result<RepositorySnapshot, RepositoryError> {
     let endpoint = download_autoconfig(source_url).await?;
+    let optional_addons = endpoint
+        .swifty
+        .as_ref()
+        .map(|s| {
+            s.optional_mods
+                .iter()
+                .map(|m| m.addon_name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let transfer = make_transfer_endpoint(&endpoint)?;
     let (manifest, published_modsets) =
         tokio::task::spawn_blocking(move || fetch_repository_metadata(&transfer))
@@ -294,6 +304,7 @@ pub async fn inspect(source_url: &str) -> Result<RepositorySnapshot, RepositoryE
         published_modsets,
         published_servers: endpoint.servers,
         addons,
+        optional_addons,
     })
 }
 
@@ -321,6 +332,16 @@ where
         total_bytes: 0,
     });
     let endpoint = download_autoconfig(source_url).await?;
+    let optional_addons = endpoint
+        .swifty
+        .as_ref()
+        .map(|s| {
+            s.optional_mods
+                .iter()
+                .map(|m| m.addon_name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let transfer = make_transfer_endpoint(&endpoint)?;
     tokio::task::spawn_blocking(move || {
         let root = Directory::open(&destination).map_err(local_error)?;
@@ -333,6 +354,7 @@ where
             published_modsets,
             published_servers: endpoint.servers,
             addons: build_addon_catalog(&manifest.entries),
+            optional_addons,
         };
         let selected_addons = select_addons(&snapshot).map_err(RepositoryError::Unsupported)?;
         manifest.place_addons(&destination);
@@ -395,6 +417,7 @@ pub async fn plan_sync<F: Fn(CheckProgress) + Send + 'static>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TransferProtocol {
     Ftp,
+    Http,
     Https,
     SwiftyHttps,
     SwiftyHttp,
@@ -524,6 +547,56 @@ fn local_error(error: std::io::Error) -> RepositoryError {
     RepositoryError::Local(error.to_string())
 }
 
+/// Copies Arma3Sync event `userconfig/<folder>` directories from a synced
+/// repository into `<arma_dir>/userconfig/<folder>` without following symlinks.
+/// Returns the number of files copied or updated.
+pub fn sync_userconfig_folders(
+    repo_destination: &Path,
+    arma_dir: &Path,
+    folders: &[String],
+) -> Result<usize, String> {
+    if folders.is_empty() {
+        return Ok(0);
+    }
+    let repo_uc = repo_destination.join("userconfig");
+    let target_uc = arma_dir.join("userconfig");
+    let mut copied = 0usize;
+    for folder in folders {
+        let name = safe_component(folder).map_err(|error| error.to_string())?;
+        let source_root = repo_uc.join(name);
+        if !source_root.is_dir() {
+            continue;
+        }
+        let dest_root = target_uc.join(name);
+        for entry in walkdir::WalkDir::new(&source_root)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(Result::ok)
+        {
+            if entry.file_type().is_symlink() || !entry.file_type().is_file() {
+                continue;
+            }
+            let Ok(rel) = entry.path().strip_prefix(&source_root) else {
+                continue;
+            };
+            let dest = dest_root.join(rel);
+            let same = std::fs::read(&dest)
+                .ok()
+                .zip(std::fs::read(entry.path()).ok())
+                .is_some_and(|(a, b)| a == b);
+            if same {
+                continue;
+            }
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::copy(entry.path(), &dest).map_err(|error| error.to_string())?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
 fn sha1_reader(mut file: std::fs::File, control: &SyncControl) -> Result<String, RepositoryError> {
     let mut digest = Sha1::new();
     let mut buffer = [0u8; 256 * 1024];
@@ -536,4 +609,31 @@ fn sha1_reader(mut file: std::fs::File, control: &SyncControl) -> Result<String,
         digest.update(&buffer[..count]);
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+#[cfg(test)]
+mod userconfig_tests {
+    use super::*;
+
+    #[test]
+    fn syncs_userconfig_folders_and_rejects_traversal() {
+        let repo = tempfile::tempdir().unwrap();
+        let arma = tempfile::tempdir().unwrap();
+        let cfg = repo.path().join("userconfig/ace/clientside.hpp");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        std::fs::write(&cfg, "setting = 1;").unwrap();
+
+        let copied = sync_userconfig_folders(repo.path(), arma.path(), &["ace".into()]).unwrap();
+        assert_eq!(copied, 1);
+        assert_eq!(
+            std::fs::read_to_string(arma.path().join("userconfig/ace/clientside.hpp")).unwrap(),
+            "setting = 1;"
+        );
+        // Second sync is a no-op when content matches.
+        assert_eq!(
+            sync_userconfig_folders(repo.path(), arma.path(), &["ace".into()]).unwrap(),
+            0
+        );
+        assert!(sync_userconfig_folders(repo.path(), arma.path(), &["../escape".into()]).is_err());
+    }
 }

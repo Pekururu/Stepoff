@@ -594,6 +594,14 @@ impl App {
             }
             Event::Synced(id, result) => {
                 self.finish_job(&id);
+                let repo_name = self
+                    .repositories
+                    .saved
+                    .iter()
+                    .find(|saved| saved.id == id)
+                    .map(|saved| saved.name.clone())
+                    .unwrap_or_else(|| "Repository".into());
+                let notify = self.options.settings.notify_on_sync_complete;
                 match result {
                     Ok(result) => {
                         let mut done = format!(
@@ -605,9 +613,21 @@ impl App {
                             let files = kit::count(result.deleted_files, "leftover file");
                             done += &format!(", {files} deleted");
                         }
+                        if let Some(uc_count) = self.sync_repo_userconfig(&id)
+                            && uc_count > 0
+                        {
+                            done +=
+                                &format!(", {} userconfig updated", kit::count(uc_count, "file"));
+                        }
+                        if notify {
+                            crate::notifications::send(&format!("{repo_name} synced"), &done);
+                        }
                         self.report(Ok(done));
                     }
                     Err(error) => {
+                        if notify {
+                            crate::notifications::send(&format!("{repo_name} sync failed"), &error);
+                        }
                         self.repositories
                             .details
                             .entry(id.clone())
@@ -728,7 +748,44 @@ impl App {
         };
         self.save_groups(groups);
         self.addons.open_groups.insert(id);
-        self.report(Ok(format!("Addon group updated from {}", modset.name)));
+        let mut msg = format!("Addon group updated from {}", modset.name);
+        if !modset.userconfig_folders.is_empty()
+            && let Some(game) = self.game.as_deref()
+            && let Ok(copied) = repository::sync_userconfig_folders(
+                Path::new(&saved.destination),
+                Path::new(game),
+                &modset.userconfig_folders,
+            )
+            && copied > 0
+        {
+            msg += &format!(" ({} userconfig updated)", kit::count(copied, "file"));
+        }
+        self.report(Ok(msg));
+    }
+
+    fn sync_repo_userconfig(&self, id: &str) -> Option<usize> {
+        let game = self.game.as_deref()?;
+        let saved = self.repositories.saved.iter().find(|item| item.id == id)?;
+        let snapshot = self.repositories.details.get(id)?.snapshot.as_ref()?;
+        let folders: Vec<String> = match saved.modset.as_deref() {
+            Some(name) => snapshot
+                .published_modsets
+                .iter()
+                .find(|m| m.name == name)
+                .map(|m| m.userconfig_folders.clone())
+                .unwrap_or_default(),
+            None => snapshot
+                .published_modsets
+                .iter()
+                .flat_map(|m| m.userconfig_folders.iter().cloned())
+                .collect(),
+        };
+        repository::sync_userconfig_folders(
+            Path::new(&saved.destination),
+            Path::new(game),
+            &folders,
+        )
+        .ok()
     }
 
     pub(super) fn repositories_screen(&mut self, ui: &mut Ui, body: Rect) {
@@ -750,6 +807,23 @@ impl App {
                 self.repositories.filter = filter;
             }
         }
+        let limits_label = match (
+            self.options.settings.max_download_kbps.filter(|v| *v > 0),
+            self.options.settings.max_parallel_downloads,
+        ) {
+            (Some(kbps), Some(p)) => format!("{} MB/s · {}×", kbps / 1024, p),
+            (Some(kbps), None) => format!("{} MB/s", kbps / 1024),
+            (None, Some(p)) if p < 16 => format!("Limits ({p}×)"),
+            _ => "Limits".into(),
+        };
+        let limits_btn = kit::button(&limits_label)
+            .icon("settings")
+            .show(ui, rect(886.0 + shift, top, 126.0, 36.0))
+            .on_hover_text("Configure download speed cap and parallel connections");
+        egui::Popup::menu(&limits_btn).show(|ui| {
+            kit::style_menu(ui);
+            self.transfer_limits_menu(ui);
+        });
         if kit::button("Check All")
             .icon("refresh")
             .enabled(!self.repositories.saved.is_empty())
@@ -992,10 +1066,18 @@ impl App {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let optional_addons = detail
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.optional_addons.clone())
+            .unwrap_or_default();
         let more = kit::icon_button("more-dots", "Repository actions")
             .salt(&saved.id)
             .show(ui, rect(card.right() - 56.0, top + 20.0, 36.0, 32.0));
-        egui::Popup::menu(&more).show(|ui| self.repository_menu(ui, saved, &modsets, working));
+        egui::Popup::menu(&more).show(|ui| {
+            kit::style_menu(ui);
+            self.repository_menu(ui, saved, &modsets, &optional_addons, working);
+        });
 
         let mut area = rect(left, top + 146.0, card.width() - 40.0, 40.0);
         if let Some(job) = self.repositories.job.as_ref().filter(|_| working) {
@@ -1029,11 +1111,25 @@ impl App {
             }
         }
         if let Some(size) = updates {
+            let preview_btn = kit::inset_right(area, 0.0, 112.0, 40.0);
+            let mut download_area = area;
+            if download_area.width() > 260.0 {
+                download_area.set_right(preview_btn.left() - 8.0);
+                if kit::button("View Changes")
+                    .enabled(idle)
+                    .salt((&saved.id, "diff"))
+                    .show(ui, preview_btn)
+                    .on_hover_text("Inspect added, updated, and removed files before syncing")
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::SyncPlan(saved.id.clone()));
+                }
+            }
             if kit::button(&format!("Download Update ({})", kit::bytes(size)))
                 .primary()
                 .enabled(idle)
                 .salt(&saved.id)
-                .show(ui, area)
+                .show(ui, download_area)
                 .clicked()
             {
                 self.enqueue(saved.id.clone(), Task::Update);
@@ -1045,6 +1141,198 @@ impl App {
             .clicked()
         {
             self.enqueue(saved.id.clone(), Task::Check { full: false });
+        }
+    }
+
+    fn transfer_limits_menu(&mut self, ui: &mut Ui) {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        kit::menu_section(ui, "Download speed limit");
+        let current_kbps = self.options.settings.max_download_kbps.filter(|v| *v > 0);
+        for (label, kbps) in [
+            ("Unlimited", None),
+            ("2 MB/s", Some(2 * 1024)),
+            ("5 MB/s", Some(5 * 1024)),
+            ("10 MB/s", Some(10 * 1024)),
+            ("25 MB/s", Some(25 * 1024)),
+            ("50 MB/s", Some(50 * 1024)),
+        ] {
+            if ui.selectable_label(current_kbps == kbps, label).clicked() {
+                let mut settings = self.options.settings.clone();
+                settings.max_download_kbps = kbps;
+                self.save_settings(settings);
+            }
+        }
+        ui.separator();
+        kit::menu_section(ui, "Parallel connections");
+        let current_parallel = self.options.settings.max_parallel_downloads.unwrap_or(16);
+        for count in [1u8, 2, 4, 8, 16] {
+            let label = if count == 16 {
+                "16 (Default)".to_owned()
+            } else {
+                format!("{count}")
+            };
+            if ui
+                .selectable_label(current_parallel == count, label)
+                .clicked()
+            {
+                let mut settings = self.options.settings.clone();
+                settings.max_parallel_downloads = (count != 16).then_some(count);
+                self.save_settings(settings);
+            }
+        }
+    }
+
+    pub(super) fn sync_plan_dialog(&mut self, ctx: &egui::Context, id: String) -> Option<Dialog> {
+        let saved = self
+            .repositories
+            .saved
+            .iter()
+            .find(|item| item.id == id)?
+            .clone();
+        let plan = self.repositories.details.get(&id)?.plan.as_ref()?.clone();
+        let mut by_addon: std::collections::BTreeMap<String, (usize, usize, u64)> =
+            std::collections::BTreeMap::new();
+        for op in &plan.operations {
+            let entry = by_addon.entry(op.addon.clone()).or_default();
+            match op.action {
+                crate::model::SyncAction::Download => entry.0 += 1,
+                crate::model::SyncAction::Replace => entry.1 += 1,
+            }
+            entry.2 = entry.2.saturating_add(op.transfer_bytes);
+        }
+
+        let mut answer = Answer::Open;
+        let rows = by_addon.len() + plan.operations.len().min(60) + plan.extra_files.len().min(20);
+        let height = kit::dialog_height(172.0, 26.0 * rows as f32, 560.0);
+        let closed = kit::modal(ctx, "sync-plan", vec2(700.0, height), |ui, area| {
+            let title = format!("{}  ·  Changes to sync", saved.name);
+            let y = title_row(ui, area, &title);
+            let summary = format!(
+                "{} new  ·  {} updated  ·  {} leftover  ·  {} download",
+                plan.download_files,
+                plan.replacement_files,
+                plan.extra_files.len(),
+                kit::bytes(plan.download_bytes),
+            );
+            kit::text(
+                ui,
+                rect(area.left() + 24.0, y - 10.0, area.width() - 48.0, 20.0),
+                &summary,
+                Font::Medium.id(12.0),
+                kit::colors().secondary,
+                Align::Min,
+            );
+            let list = Rect::from_min_max(
+                pos2(area.left(), y + 18.0),
+                pos2(area.right(), area.bottom() - 60.0),
+            );
+            kit::scroll(ui, list, "sync-plan-list", |ui| {
+                for (addon, (added, updated, bytes)) in &by_addon {
+                    let (row, _) = kit::row(ui, 28.0, Sense::hover());
+                    if ui.is_rect_visible(row) {
+                        kit::fill(ui, row.shrink2(vec2(16.0, 1.0)), kit::colors().input);
+                        kit::text(
+                            ui,
+                            rect(row.left() + 24.0, row.top(), row.width() - 220.0, 28.0),
+                            addon,
+                            Font::Semi.id(12.0),
+                            kit::colors().text,
+                            Align::Min,
+                        );
+                        kit::text(
+                            ui,
+                            kit::inset_right(row, 24.0, 190.0, 28.0),
+                            &format!("+{added}  ~{updated}  ·  {}", kit::bytes(*bytes)),
+                            Font::Mono.id(11.0),
+                            kit::colors().accent,
+                            Align::Max,
+                        );
+                    }
+                    for op in plan
+                        .operations
+                        .iter()
+                        .filter(|item| item.addon == *addon)
+                        .take(40)
+                    {
+                        let (frow, _) = kit::row(ui, 22.0, Sense::hover());
+                        if !ui.is_rect_visible(frow) {
+                            continue;
+                        }
+                        let tag = match op.action {
+                            crate::model::SyncAction::Download => "+",
+                            crate::model::SyncAction::Replace => "~",
+                        };
+                        kit::text(
+                            ui,
+                            rect(frow.left() + 34.0, frow.top(), frow.width() - 130.0, 22.0),
+                            &format!("{tag} {}", op.relative_path),
+                            Font::Mono.id(10.5),
+                            kit::colors().secondary,
+                            Align::Min,
+                        );
+                        kit::text(
+                            ui,
+                            kit::inset_right(frow, 24.0, 88.0, 22.0),
+                            &kit::bytes(op.transfer_bytes),
+                            Font::Regular.id(10.5),
+                            kit::colors().muted,
+                            Align::Max,
+                        );
+                    }
+                }
+                if !plan.extra_files.is_empty() {
+                    let (hrow, _) = kit::row(ui, 28.0, Sense::hover());
+                    kit::text(
+                        ui,
+                        rect(hrow.left() + 24.0, hrow.top(), hrow.width() - 48.0, 28.0),
+                        &format!("Leftover files to remove ({})", plan.extra_files.len()),
+                        Font::Semi.id(12.0),
+                        kit::colors().danger,
+                        Align::Min,
+                    );
+                    for extra in plan.extra_files.iter().take(40) {
+                        let (frow, _) = kit::row(ui, 22.0, Sense::hover());
+                        if !ui.is_rect_visible(frow) {
+                            continue;
+                        }
+                        kit::text(
+                            ui,
+                            rect(frow.left() + 34.0, frow.top(), frow.width() - 130.0, 22.0),
+                            &format!("- {}", extra.relative_path),
+                            Font::Mono.id(10.5),
+                            kit::colors().danger,
+                            Align::Min,
+                        );
+                        kit::text(
+                            ui,
+                            kit::inset_right(frow, 24.0, 88.0, 22.0),
+                            &kit::bytes(extra.size),
+                            Font::Regular.id(10.5),
+                            kit::colors().muted,
+                            Align::Max,
+                        );
+                    }
+                }
+            });
+            answer = buttons(
+                ui,
+                area,
+                kit::button(&format!(
+                    "Download Update ({})",
+                    kit::bytes(plan.download_bytes)
+                ))
+                .primary(),
+                !plan.operations.is_empty() && !self.repositories.working_on(&id),
+                None,
+            );
+        });
+        match answer {
+            Answer::Accept => {
+                self.enqueue(id, Task::Update);
+                None
+            }
+            Answer::Cancel => None,
+            Answer::Open => (!closed).then_some(Dialog::SyncPlan(id)),
         }
     }
 
@@ -1136,6 +1424,7 @@ impl App {
         ui: &mut Ui,
         saved: &SavedRepository,
         modsets: &[String],
+        optional_addons: &[String],
         working: bool,
     ) {
         if ui
@@ -1145,8 +1434,54 @@ impl App {
         {
             self.enqueue(saved.id.clone(), Task::Check { full: true });
         }
+        if !optional_addons.is_empty() {
+            ui.add_enabled_ui(!working, |ui| {
+                let enabled_count = optional_addons
+                    .iter()
+                    .filter(|opt| {
+                        saved
+                            .swifty_optionals
+                            .iter()
+                            .any(|item| item.eq_ignore_ascii_case(opt))
+                    })
+                    .count();
+                ui.menu_button(
+                    format!("Optional mods ({enabled_count}/{})", optional_addons.len()),
+                    |ui| {
+                        kit::style_menu(ui);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        for opt in optional_addons {
+                            let mut enabled = saved
+                                .swifty_optionals
+                                .iter()
+                                .any(|item| item.eq_ignore_ascii_case(opt));
+                            if ui.checkbox(&mut enabled, opt).changed() {
+                                let mut next = saved.swifty_optionals.clone();
+                                next.retain(|item| !item.eq_ignore_ascii_case(opt));
+                                if enabled {
+                                    next.push(opt.clone());
+                                }
+                                match repository_store::set_swifty_optionals(&saved.id, next) {
+                                    Ok(list) => {
+                                        self.repositories.saved = list;
+                                        if let Some(detail) =
+                                            self.repositories.details.get_mut(&saved.id)
+                                        {
+                                            detail.plan = None;
+                                        }
+                                        self.enqueue(saved.id.clone(), Task::Check { full: false });
+                                    }
+                                    Err(error) => self.report(Err(error)),
+                                }
+                            }
+                        }
+                    },
+                );
+            });
+        }
         ui.add_enabled_ui(!working, |ui| {
             ui.menu_button("Content to sync", |ui| {
+                kit::style_menu(ui);
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 let labels = std::iter::once("All addons")
                     .chain(modsets.iter().map(String::as_str))
@@ -1412,6 +1747,7 @@ fn check(
 ) -> Result<SyncPlan, String> {
     let id = saved.id.clone();
     let modset = saved.modset.clone();
+    let optionals = saved.swifty_optionals.clone();
     let progress_send = send.clone();
     let progress_id = id.clone();
     let (snapshot, plan) = block_on(repository::inspect_and_plan(
@@ -1419,7 +1755,7 @@ fn check(
         PathBuf::from(&saved.destination),
         full,
         control,
-        move |snapshot| content(snapshot, modset.as_deref()),
+        move |snapshot| content(snapshot, modset.as_deref(), &optionals),
         move |progress| progress_send(Event::Checking(progress_id.clone(), progress)),
     ))?;
     send(Event::Inspected(id, Ok(Box::new(snapshot))));
@@ -1427,7 +1763,11 @@ fn check(
 }
 
 /// Addon folders to sync. DLC entries in a modset are not repository files.
-fn content(snapshot: &RepositorySnapshot, modset: Option<&str>) -> Result<Vec<String>, String> {
+fn content(
+    snapshot: &RepositorySnapshot,
+    modset: Option<&str>,
+    swifty_optionals: &[String],
+) -> Result<Vec<String>, String> {
     let names = match modset {
         Some(name) => snapshot
             .published_modsets
@@ -1436,6 +1776,22 @@ fn content(snapshot: &RepositorySnapshot, modset: Option<&str>) -> Result<Vec<St
             .ok_or_else(|| format!("the repository no longer publishes the modset {name}"))?
             .addons
             .clone(),
+        None if !snapshot.optional_addons.is_empty() => snapshot
+            .addons
+            .iter()
+            .filter(|addon| !addon.duplicate_name)
+            .filter(|addon| {
+                let is_optional = snapshot
+                    .optional_addons
+                    .iter()
+                    .any(|opt| opt.eq_ignore_ascii_case(&addon.name));
+                !is_optional
+                    || swifty_optionals
+                        .iter()
+                        .any(|picked| picked.eq_ignore_ascii_case(&addon.name))
+            })
+            .map(|addon| addon.name.clone())
+            .collect(),
         None => snapshot
             .addons
             .iter()
@@ -1521,6 +1877,7 @@ mod tests {
             autoconfig_url: String::new(),
             destination: root.join("old").display().to_string(),
             modset: None,
+            swifty_optionals: Vec::new(),
         };
         let group = |name: &str, linked: bool, addon_ids: Vec<String>| AddonGroup {
             id: name.into(),

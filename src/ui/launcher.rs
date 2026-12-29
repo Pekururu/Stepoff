@@ -423,6 +423,7 @@ impl App {
         egui::Popup::menu(&history_btn)
             .width(menu_width)
             .show(|ui| {
+                kit::style_menu(ui);
                 ui.set_min_width(menu_width);
                 if !current_trimmed.is_empty() {
                     let is_pinned = pinned.contains(&current_trimmed);
@@ -442,7 +443,7 @@ impl App {
                     ui.separator();
                 }
                 if !pinned.is_empty() {
-                    ui.weak("PINNED");
+                    kit::menu_section(ui, "PINNED");
                     for item in &pinned {
                         ui.horizontal(|ui| {
                             if ui
@@ -466,7 +467,7 @@ impl App {
                     if !pinned.is_empty() {
                         ui.separator();
                     }
-                    ui.weak("RECENT");
+                    kit::menu_section(ui, "RECENT");
                     for item in &recent {
                         ui.horizontal(|ui| {
                             if ui

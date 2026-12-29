@@ -27,7 +27,7 @@ pub(super) fn decode_autoconfig(
         .map(|(_, value)| value.to_owned())
         .ok_or_else(|| RepositoryError::Unsupported("missing protocol type".into()))?;
 
-    if protocol_name != "FTP" && protocol_name != "HTTPS" {
+    if protocol_name != "FTP" && protocol_name != "HTTPS" && protocol_name != "HTTP" {
         return Err(RepositoryError::Unsupported(format!(
             "transfer protocol {protocol_name} is not implemented yet"
         )));

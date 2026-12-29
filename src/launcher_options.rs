@@ -13,6 +13,9 @@ pub struct SavedServer {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Optional `ts3server://...` URI to auto-connect TeamSpeak 3 when joining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teamspeak_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -54,6 +57,21 @@ pub struct LauncherSettings {
     pub launch_teamspeak_with_arma: bool,
     /// Scan `mpmissions` in addition to `missions` for the Launch Target Eden picker.
     pub include_mp_missions: bool,
+    /// Automatically add `-showScriptErrors` and `-filePatching` when launching
+    /// a local Eden Editor mission (never added when joining online servers).
+    pub auto_dev_flags_for_eden: bool,
+    /// Store server and repository passwords in the OS keyring when available.
+    pub use_keyring: bool,
+    /// Send a desktop notification when a repository sync finishes.
+    pub notify_on_sync_complete: bool,
+    /// Optional repository download speed cap in KB/s (`None` or `0` = unlimited).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_download_kbps: Option<u32>,
+    /// Optional maximum concurrent repository downloads (`1..=16`, `None` = 16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_downloads: Option<u8>,
+    /// Display language code (e.g. `"en"`, `"nl"`, `"de"`, or a custom TOML file stem).
+    pub language: String,
     pub player_profiles: Vec<String>,
     pub servers: Vec<SavedServer>,
     pub selected_server_id: Option<String>,
@@ -101,6 +119,12 @@ impl Default for LauncherSettings {
             check_for_updates: true,
             launch_teamspeak_with_arma: false,
             include_mp_missions: true,
+            auto_dev_flags_for_eden: false,
+            use_keyring: true,
+            notify_on_sync_complete: true,
+            max_download_kbps: None,
+            max_parallel_downloads: None,
+            language: "en".into(),
             player_profiles: Vec::new(),
             servers: Vec::new(),
             selected_server_id: None,
@@ -138,6 +162,12 @@ impl LauncherSettings {
             check_for_updates: own.check_for_updates,
             launch_teamspeak_with_arma: own.launch_teamspeak_with_arma,
             include_mp_missions: own.include_mp_missions,
+            auto_dev_flags_for_eden: own.auto_dev_flags_for_eden,
+            use_keyring: own.use_keyring,
+            notify_on_sync_complete: own.notify_on_sync_complete,
+            max_download_kbps: own.max_download_kbps,
+            max_parallel_downloads: own.max_parallel_downloads,
+            language: own.language,
             player_profiles: own.player_profiles,
             servers: own.servers,
             selected_server_id: own.selected_server_id,
@@ -203,7 +233,8 @@ pub fn save(settings: LauncherSettings) -> Result<LauncherOptionsView, String> {
     validate(&settings)?;
     let path = config_path()?;
     let _lock = crate::persistence::lock(&path)?;
-    crate::persistence::save(&path, &settings)?;
+    let persisted = protect_server_passwords(&settings);
+    crate::persistence::save(&path, &persisted)?;
     build_view(settings, crate::steam::discover_arma().as_ref())
 }
 
@@ -217,7 +248,8 @@ pub fn store(settings: &LauncherSettings) -> Result<(), String> {
     validate(settings)?;
     let path = config_path()?;
     let _lock = crate::persistence::lock(&path)?;
-    crate::persistence::save(&path, settings)
+    let persisted = protect_server_passwords(settings);
+    crate::persistence::save(&path, &persisted)
 }
 
 pub fn reset() -> Result<LauncherOptionsView, String> {
@@ -226,6 +258,11 @@ pub fn reset() -> Result<LauncherOptionsView, String> {
 
 pub(crate) fn load() -> Result<LauncherSettings, String> {
     let mut settings: LauncherSettings = crate::persistence::load(&config_path()?)?;
+    for server in &mut settings.servers {
+        if let Some(stored) = server.password.as_deref() {
+            server.password = crate::secrets::resolve_password(stored);
+        }
+    }
     if settings.player_profiles.is_empty()
         && let Some(profile) = settings.profile.take()
     {
@@ -240,6 +277,7 @@ pub(crate) fn load() -> Result<LauncherSettings, String> {
             address,
             port: settings.server_port.take().unwrap_or(2302),
             password: None,
+            teamspeak_url: None,
         });
         settings.selected_server_id = Some("imported-server".into());
     }
@@ -397,6 +435,12 @@ fn validate(settings: &LauncherSettings) -> Result<(), String> {
     if settings.max_vram.is_some_and(|value| value < 128) {
         return Err("Maximum video memory must be at least 128 MB".into());
     }
+    if settings
+        .max_parallel_downloads
+        .is_some_and(|value| !(1..=16).contains(&value))
+    {
+        return Err("Parallel downloads must be between 1 and 16".into());
+    }
     if settings.malloc.as_ref().is_some_and(|value| {
         value.is_empty()
             || !value
@@ -448,6 +492,9 @@ fn validate(settings: &LauncherSettings) -> Result<(), String> {
         }) {
             return Err(format!("invalid password for server {}", server.name));
         }
+        if let Some(ts) = server.teamspeak_url.as_deref() {
+            normalize_teamspeak_url(ts)?;
+        }
     }
     if settings
         .selected_server_id
@@ -471,6 +518,37 @@ fn validate(settings: &LauncherSettings) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn normalize_teamspeak_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("TeamSpeak address is empty".into());
+    }
+    if trimmed.len() > 512
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err("TeamSpeak address contains invalid characters".into());
+    }
+    let normalized = if trimmed.contains("://") {
+        if !trimmed
+            .get(..12)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ts3server://"))
+        {
+            return Err("TeamSpeak link must start with ts3server://".into());
+        }
+        trimmed.to_owned()
+    } else {
+        format!("ts3server://{trimmed}")
+    };
+    let parsed = url::Url::parse(&normalized)
+        .map_err(|_| "TeamSpeak address is not a valid ts3server:// URL".to_owned())?;
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("TeamSpeak address has no host".into());
+    }
+    Ok(normalized)
 }
 
 pub(crate) fn validate_profile(profile: &str) -> Result<(), String> {
@@ -639,6 +717,26 @@ pub(crate) fn decode_profile_name(value: &str) -> Option<String> {
 fn config_path() -> Result<PathBuf, String> {
     crate::persistence::config_path("launcher.toml")
 }
+
+fn protect_server_passwords(settings: &LauncherSettings) -> LauncherSettings {
+    let mut copy = settings.clone();
+    for server in &mut copy.servers {
+        let key = crate::secrets::server_key(&server.id);
+        match server.password.as_deref() {
+            Some(plain) if !plain.is_empty() => {
+                server.password = Some(crate::secrets::protect_password(
+                    &key,
+                    plain,
+                    settings.use_keyring,
+                ));
+            }
+            _ => {
+                let _ = crate::secrets::delete(&key);
+            }
+        }
+    }
+    copy
+}
 fn path_string(path: &Path) -> String {
     #[cfg(windows)]
     {
@@ -771,6 +869,7 @@ port = 2302
                 address: "play.example.org".into(),
                 port: 2302,
                 password: None,
+                teamspeak_url: None,
             }],
             selected_server_id: Some("unit".into()),
             ..Default::default()

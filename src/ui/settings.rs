@@ -32,6 +32,10 @@ pub(super) struct SettingsForm {
     check_for_updates: bool,
     launch_teamspeak_with_arma: bool,
     include_mp_missions: bool,
+    use_keyring: bool,
+    notify_on_sync_complete: bool,
+    language: String,
+    language_notice: Option<Result<String, String>>,
     look: Look,
     /// The colour the sliders change: background, accent or text.
     role: usize,
@@ -49,6 +53,10 @@ impl App {
             check_for_updates: settings.check_for_updates,
             launch_teamspeak_with_arma: settings.launch_teamspeak_with_arma,
             include_mp_missions: settings.include_mp_missions,
+            use_keyring: settings.use_keyring,
+            notify_on_sync_complete: settings.notify_on_sync_complete,
+            language: settings.language.clone(),
+            language_notice: None,
             look: self.look,
             role: 0,
             ts3_status: crate::ts3_theme::status(),
@@ -62,10 +70,12 @@ impl App {
         mut form: SettingsForm,
     ) -> Option<Dialog> {
         let before_look = form.look;
+        let before_language = form.language.clone();
         let mut answer = Answer::Open;
         let mut ts3_action: Option<bool> = None;
+        let mut open_languages_dir = false;
 
-        let closed = kit::modal(ctx, "settings", vec2(640.0, 596.0), |ui, area| {
+        let closed = kit::modal(ctx, "settings", vec2(660.0, 668.0), |ui, area| {
             let y = title_row(ui, area, "Settings");
             let mut x = area.left() + 24.0;
             for (tab, label, width) in SettingsTab::ALL {
@@ -88,14 +98,29 @@ impl App {
                 SettingsTab::LookAndFeel => {
                     ts3_action = look_tab(ui, area, content_top, &mut form);
                 }
-                SettingsTab::Language => language_tab(ui, area, content_top),
+                SettingsTab::Language => {
+                    open_languages_dir = language_tab(ui, area, content_top, &mut form);
+                }
             }
 
             answer = buttons(ui, area, kit::button("Save").primary(), true, None);
         });
 
+        if open_languages_dir {
+            match crate::i18n::languages_dir() {
+                Ok(dir) => {
+                    let _ = std::fs::create_dir_all(&dir);
+                    self.open_path(&dir);
+                }
+                Err(error) => form.language_notice = Some(Err(error)),
+            }
+        }
+
         if form.look != before_look {
             kit::apply_look(ctx, &form.look);
+        }
+        if form.language != before_language {
+            crate::i18n::set_language(&form.language);
         }
         if let Some(install) = ts3_action {
             form.ts3_notice = Some(if install {
@@ -115,6 +140,7 @@ impl App {
         };
         if !kept {
             kit::apply_look(ctx, &self.look);
+            crate::i18n::set_language(&self.options.settings.language);
         }
         None
     }
@@ -141,7 +167,10 @@ impl App {
             || form.check_repositories_on_start != current.check_repositories_on_start
             || form.check_for_updates != current.check_for_updates
             || form.launch_teamspeak_with_arma != current.launch_teamspeak_with_arma
-            || form.include_mp_missions != current.include_mp_missions;
+            || form.include_mp_missions != current.include_mp_missions
+            || form.use_keyring != current.use_keyring
+            || form.notify_on_sync_complete != current.notify_on_sync_complete
+            || form.language != current.language;
         if general_changed {
             let mp_changed = form.include_mp_missions != current.include_mp_missions;
             let mut settings = current.clone();
@@ -150,6 +179,10 @@ impl App {
             settings.check_for_updates = form.check_for_updates;
             settings.launch_teamspeak_with_arma = form.launch_teamspeak_with_arma;
             settings.include_mp_missions = form.include_mp_missions;
+            settings.use_keyring = form.use_keyring;
+            settings.notify_on_sync_complete = form.notify_on_sync_complete;
+            settings.language = form.language.clone();
+            crate::i18n::set_language(&settings.language);
             self.save_settings(settings);
             if mp_changed {
                 self.refresh_missions();
@@ -199,12 +232,24 @@ fn general_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
             |f| f.include_mp_missions,
             |f| &mut f.include_mp_missions,
         ),
+        (
+            "Store passwords in OS keyring",
+            "Use Windows Credential Manager or Linux Secret Service (falls back to local config).",
+            |f| f.use_keyring,
+            |f| &mut f.use_keyring,
+        ),
+        (
+            "Notify when repo sync finishes",
+            "Send a desktop notification when a background repository download completes.",
+            |f| f.notify_on_sync_complete,
+            |f| &mut f.notify_on_sync_complete,
+        ),
     ];
 
     let left = area.left() + 24.0;
     let width = area.width() - 48.0;
     for (index, &(label, description, read, write)) in ITEMS.iter().enumerate() {
-        let row = rect(left, top + index as f32 * 62.0, width, 54.0);
+        let row = rect(left, top + index as f32 * 56.0, width, 50.0);
         kit::fill(ui, row, kit::colors().input);
         let value = read(form);
         if kit::checkbox(
@@ -241,7 +286,8 @@ fn general_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
         );
     }
 
-    let note = rect(left + 16.0, top + 318.0, width - 16.0, 24.0);
+    let note_y = top + ITEMS.len() as f32 * 56.0 + 10.0;
+    let note = rect(left + 16.0, note_y, width - 16.0, 24.0);
     kit::dot(
         ui,
         pos2(left + 5.0, note.center().y),
@@ -318,43 +364,173 @@ fn typography_row(ui: &Ui, area: Rect, top: f32, look: &mut Look) {
     }
 }
 
-fn language_tab(ui: &mut Ui, area: Rect, top: f32) {
+fn language_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> bool {
     let left = area.left() + 24.0;
     let width = area.width() - 48.0;
 
+    let heading_rect = rect(left, top, width, 18.0);
+    let heading = ui.interact(
+        heading_rect,
+        ui.id().with("display-language-heading"),
+        egui::Sense::hover(),
+    );
+    heading.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Display language")
+    });
     kit::text(
         ui,
-        rect(left, top, width, 18.0),
+        heading_rect,
         "Display language",
         Font::Medium.id(12.0),
         kit::colors().secondary,
         Align::Min,
     );
-    let _ = kit::select(
-        ui,
-        rect(left, top + 24.0, 280.0, 36.0),
-        "Display language",
-        "English (Default)",
-        None,
-        &["English (Default)".to_owned()],
-    );
 
-    let card = rect(left, top + 80.0, width, 88.0);
+    let options = crate::i18n::available_languages();
+    const COLS: usize = 4;
+    const GAP: f32 = 8.0;
+    const CARD_H: f32 = 48.0;
+    let grid_height = 4.0 * (CARD_H + GAP);
+    let grid_rect = rect(left, top + 24.0, width, grid_height);
+
+    kit::scroll(ui, grid_rect, "language-flag-grid", |ui| {
+        for chunk in options.chunks(COLS) {
+            let (row_rect, _) = kit::row(ui, CARD_H + GAP, egui::Sense::hover());
+            let card_w = (row_rect.width() - GAP * (COLS as f32 - 1.0)) / COLS as f32;
+            for (col, opt) in chunk.iter().enumerate() {
+                let card = rect(
+                    row_rect.left() + col as f32 * (card_w + GAP),
+                    row_rect.top(),
+                    card_w,
+                    CARD_H,
+                );
+                let active = opt.code.eq_ignore_ascii_case(&form.language);
+                let response = ui.interact(
+                    card,
+                    ui.id().with(("lang-card", &opt.code)),
+                    egui::Sense::click(),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, opt.label())
+                });
+                let hovered = response.hovered();
+                let colors = kit::colors();
+                let fill = if active || hovered {
+                    colors.input
+                } else {
+                    colors.surface
+                };
+                kit::fill(ui, card, fill);
+                let stroke = if active {
+                    Stroke::new(1.5_f32, colors.accent)
+                } else if hovered {
+                    Stroke::new(1.0_f32, colors.muted)
+                } else {
+                    Stroke::new(1.0_f32, colors.border)
+                };
+                ui.painter().rect_stroke(
+                    card,
+                    egui::CornerRadius::same(2),
+                    stroke,
+                    StrokeKind::Inside,
+                );
+
+                let flag_rect = rect(card.left() + 9.0, card.center().y - 11.0, 32.0, 22.0);
+                super::flags::paint(ui, flag_rect, &opt.code);
+
+                let text_left = flag_rect.right() + 8.0;
+                let text_w = (card.right() - text_left - 6.0).max(20.0);
+                kit::text(
+                    ui,
+                    rect(text_left, card.top() + 8.0, text_w, 16.0),
+                    &opt.native_name,
+                    Font::Medium.id(11.5),
+                    if active {
+                        colors.text
+                    } else {
+                        colors.secondary
+                    },
+                    Align::Min,
+                );
+                kit::text(
+                    ui,
+                    rect(text_left, card.top() + 25.0, text_w, 14.0),
+                    &opt.english_name,
+                    Font::Regular.id(10.0),
+                    colors.muted,
+                    Align::Min,
+                );
+
+                if response.clicked() {
+                    form.language = opt.code.clone();
+                }
+                response.on_hover_text(opt.label());
+            }
+        }
+    });
+
+    let mut card_top = grid_rect.bottom() + 10.0;
+    if crate::i18n::is_cjk(&form.language) && !kit::has_cjk_fallback() {
+        kit::text(
+            ui,
+            rect(left, card_top, width, 18.0),
+            "No system CJK font found — install Noto Sans CJK for Chinese/Japanese/Korean glyphs.",
+            Font::Regular.id(11.0),
+            kit::colors().danger,
+            Align::Min,
+        );
+        card_top += 22.0;
+    }
+
+    let card = rect(left, card_top, width, 114.0);
     kit::fill(ui, card, kit::colors().input);
     kit::text(
         ui,
-        rect(card.left() + 16.0, card.top() + 14.0, width - 32.0, 18.0),
-        "Translations coming soon",
+        rect(card.left() + 16.0, card.top() + 12.0, width - 32.0, 18.0),
+        "Custom translation packs",
         Font::Semi.id(12.5),
         kit::colors().text,
         Align::Min,
     );
     kit::paragraph(
         ui,
-        rect(card.left() + 16.0, card.top() + 38.0, width - 32.0, 40.0),
-        "Stepoff currently ships in English. Support for additional languages and community translations is planned for a future update.",
+        rect(card.left() + 16.0, card.top() + 34.0, width - 32.0, 36.0),
+        "Drop a .toml file into your Stepoff languages folder to add or override translations. Untranslated labels fall back to English.",
         kit::colors().secondary,
     );
+    if kit::button("Export template")
+        .show(
+            ui,
+            rect(card.left() + 16.0, card.bottom() - 40.0, 136.0, 30.0),
+        )
+        .clicked()
+    {
+        form.language_notice = Some(
+            crate::i18n::export_template()
+                .map(|path| format!("Saved template to {}", path.display())),
+        );
+    }
+    let open_dir = kit::button("Open languages folder")
+        .show(
+            ui,
+            rect(card.left() + 162.0, card.bottom() - 40.0, 168.0, 30.0),
+        )
+        .clicked();
+    if let Some(notice) = &form.language_notice {
+        let (text, color) = match notice {
+            Ok(msg) => (msg.as_str(), kit::colors().accent),
+            Err(err) => (err.as_str(), kit::colors().danger),
+        };
+        kit::text(
+            ui,
+            rect(left, card.bottom() + 8.0, width, 20.0),
+            text,
+            Font::Regular.id(11.5),
+            color,
+            Align::Min,
+        );
+    }
+    open_dir
 }
 
 fn teamspeak_theme_row(

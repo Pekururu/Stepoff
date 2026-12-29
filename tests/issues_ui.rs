@@ -120,7 +120,7 @@ fn issues_submenu_reorder_multiselect_preview_and_searchbar() {
 
     // #4: "Add to group" submenu stays wide enough for single-line group names.
     let folder_rect = harness.get_by_label("!LT_Modset_Core").rect();
-    let right_click_pos = Pos2::new(folder_rect.right() - 120.0, folder_rect.center().y);
+    let right_click_pos = Pos2::new(folder_rect.left() + 80.0, folder_rect.center().y);
     pointer_click(
         &mut harness,
         right_click_pos,

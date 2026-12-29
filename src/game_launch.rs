@@ -50,9 +50,35 @@ pub enum LaunchStep {
     Game,
 }
 
+/// An ad-hoc server target for Quick Direct Connect without saving a favorite.
+#[derive(Clone, Debug)]
+pub struct DirectConnect {
+    pub address: String,
+    pub port: u16,
+    pub password: Option<String>,
+}
+
 pub fn launch(
     addons: Vec<LaunchAddonInput>,
     selected_server_id: Option<String>,
+    selected_mission: Option<String>,
+    player_profile: Option<String>,
+    on_step: impl Fn(LaunchStep),
+) -> Result<ProcessLaunchResult, String> {
+    launch_with_direct(
+        addons,
+        selected_server_id,
+        None,
+        selected_mission,
+        player_profile,
+        on_step,
+    )
+}
+
+pub fn launch_with_direct(
+    addons: Vec<LaunchAddonInput>,
+    selected_server_id: Option<String>,
+    direct_connect: Option<DirectConnect>,
     selected_mission: Option<String>,
     player_profile: Option<String>,
     on_step: impl Fn(LaunchStep),
@@ -114,6 +140,7 @@ pub fn launch(
     }
 
     let mission_arg = if selected_server_id.is_none()
+        && direct_connect.is_none()
         && let Some(mission) = selected_mission.as_deref()
     {
         let canonical = validate_mission_file(Path::new(mission))?;
@@ -131,10 +158,11 @@ pub fn launch(
         None
     };
 
-    let arguments = launch_arguments(
+    let arguments = launch_arguments_full(
         &settings,
         &ordered,
         selected_server_id.as_deref(),
+        direct_connect.as_ref(),
         mission_arg.as_deref(),
         player_profile.as_deref(),
         false,
@@ -193,8 +221,12 @@ pub fn launch(
     if let Some(status) = child.try_wait().map_err(|error| error.to_string())?
         && !handoff_ok(status)
     {
+        let rpt_hint = crate::rpt::list(Some(&installation))
+            .first()
+            .map(|rpt| format!(" · Latest RPT: {}", rpt.name))
+            .unwrap_or_default();
         return Err(format!(
-            "Arma exited during startup with {status}. See {}",
+            "Arma exited during startup with {status}. See {}{rpt_hint}",
             log.display()
         ));
     }
@@ -223,6 +255,26 @@ fn launch_arguments(
     player_profile: Option<&str>,
     hide_password: bool,
 ) -> Result<Vec<String>, String> {
+    launch_arguments_full(
+        settings,
+        ordered,
+        selected_server_id,
+        None,
+        selected_mission,
+        player_profile,
+        hide_password,
+    )
+}
+
+fn launch_arguments_full(
+    settings: &crate::launcher_options::LauncherSettings,
+    ordered: &[String],
+    selected_server_id: Option<&str>,
+    direct_connect: Option<&DirectConnect>,
+    selected_mission: Option<&str>,
+    player_profile: Option<&str>,
+    hide_password: bool,
+) -> Result<Vec<String>, String> {
     let mut arguments = crate::launcher_options::arguments(settings);
     #[cfg(windows)]
     if uses_battleye(settings) {
@@ -240,7 +292,24 @@ fn launch_arguments(
         }
         arguments.push(format!("-name={profile}"));
     }
-    if let Some(server_id) = selected_server_id {
+    if let Some(direct) = direct_connect {
+        let addr = direct.address.trim();
+        if addr.is_empty() || addr.contains(['\0', ' ', ';', '/', '\\']) || direct.port == 0 {
+            return Err("invalid direct connect address or port".into());
+        }
+        arguments.push(format!("-connect={addr}"));
+        arguments.push(format!("-port={}", direct.port));
+        if let Some(password) = direct.password.as_deref().filter(|p| !p.is_empty()) {
+            arguments.push(format!(
+                "-password={}",
+                if hide_password {
+                    "••••"
+                } else {
+                    password
+                }
+            ));
+        }
+    } else if let Some(server_id) = selected_server_id {
         let server = settings
             .servers
             .iter()
@@ -265,8 +334,16 @@ fn launch_arguments(
     // Arma 3 opens a local mission directly in the Eden Editor when its
     // `mission.sqm` path is passed as a positional startup argument.
     if selected_server_id.is_none()
+        && direct_connect.is_none()
         && let Some(mission) = selected_mission.filter(|value| !value.is_empty())
     {
+        if settings.auto_dev_flags_for_eden {
+            for flag in ["-showScriptErrors", "-filePatching"] {
+                if !arguments.iter().any(|arg| arg.eq_ignore_ascii_case(flag)) {
+                    arguments.push(flag.into());
+                }
+            }
+        }
         arguments.push(mission.to_owned());
     }
     Ok(arguments)
@@ -556,6 +633,7 @@ mod argument_tests {
                 address: "example.invalid".into(),
                 port: 2302,
                 password: Some("fixture-secret".into()),
+                teamspeak_url: None,
             }],
             ..Default::default()
         };
@@ -594,6 +672,22 @@ mod argument_tests {
             Some(r"C:\Users\Pilot\Documents\Arma 3\missions\Op.Altis\mission.sqm")
         );
         assert!(!args.iter().any(|arg| arg.starts_with("-connect=")));
+
+        let dev_settings = LauncherSettings {
+            auto_dev_flags_for_eden: true,
+            ..Default::default()
+        };
+        let eden_args = launch_arguments(
+            &dev_settings,
+            &ordered,
+            None,
+            Some(r"C:\Users\Pilot\Documents\Arma 3\missions\Op.Altis\mission.sqm"),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(eden_args.contains(&"-showScriptErrors".into()));
+        assert!(eden_args.contains(&"-filePatching".into()));
     }
 
     #[test]

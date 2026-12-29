@@ -314,6 +314,10 @@ fn stage_installer_in_prefix(prefix: &Path, cached: &Path) -> Result<PathBuf, St
 }
 
 pub fn launch_teamspeak() -> Result<ProcessLaunchResult, String> {
+    launch_teamspeak_with_url(None)
+}
+
+pub fn launch_teamspeak_with_url(url: Option<&str>) -> Result<ProcessLaunchResult, String> {
     let prefix = initialized_prefix()?;
     let executable = teamspeak_exe(&prefix)
         .ok_or_else(|| "Windows TeamSpeak 3.6.2 is not installed in Arma's prefix".to_owned())?;
@@ -324,7 +328,11 @@ pub fn launch_teamspeak() -> Result<ProcessLaunchResult, String> {
         .open(&log)
         .map_err(|error| error.to_string())?;
     let stderr = stdout.try_clone().map_err(|error| error.to_string())?;
-    let mut child = crate::protontricks::launch_command(APP_ID, &executable, &[])?
+    let mut cmd = crate::protontricks::launch_command(APP_ID, &executable, &[])?;
+    if let Some(ts_url) = url.filter(|u| !u.trim().is_empty()) {
+        cmd.arg(ts_url.trim());
+    }
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))

@@ -152,16 +152,26 @@ pub fn windows_teamspeak_exe() -> Option<PathBuf> {
 
 /// Launches TeamSpeak 3 on Windows directly, or inside Arma's Proton prefix on Linux.
 pub fn launch_teamspeak_cross_platform() -> Result<(), String> {
+    launch_teamspeak_with_url(None)
+}
+
+/// Launches TeamSpeak 3 (or hands off a `ts3server://` connect URI to an already
+/// running TeamSpeak 3 instance) on both Windows and Linux.
+pub fn launch_teamspeak_with_url(url: Option<&str>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        crate::voice::launch_teamspeak().map(|_| ())
+        crate::voice::launch_teamspeak_with_url(url).map(|_| ())
     }
     #[cfg(windows)]
     {
         let exe = windows_teamspeak_exe().ok_or_else(|| {
             "TeamSpeak 3 was not found in Program Files or LocalAppData.".to_owned()
         })?;
-        let mut child = std::process::Command::new(&exe)
+        let mut command = std::process::Command::new(&exe);
+        if let Some(ts_url) = url.filter(|u| !u.trim().is_empty()) {
+            command.arg(ts_url.trim());
+        }
+        let mut child = command
             .spawn()
             .map_err(|error| format!("could not start TeamSpeak 3: {error}"))?;
         std::thread::spawn(move || {
@@ -171,8 +181,38 @@ pub fn launch_teamspeak_cross_platform() -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
+        let _ = url;
         Err("TeamSpeak launching is not supported on this platform".into())
     }
+}
+
+/// Starts TeamSpeak 3 if it is installed and not already running, or connects
+/// it to `url` when a `ts3server://` address is provided.
+pub fn launch_if_installed_and_stopped_with_url(url: Option<&str>) -> Result<bool, String> {
+    let has_url = url.is_some_and(|u| !u.trim().is_empty());
+    if has_url {
+        #[cfg(target_os = "linux")]
+        {
+            if !crate::voice::status().teamspeak_installed {
+                return Ok(false);
+            }
+            crate::voice::launch_teamspeak_with_url(url)?;
+            return Ok(true);
+        }
+        #[cfg(windows)]
+        {
+            if windows_teamspeak_exe().is_none() {
+                return Ok(false);
+            }
+            launch_teamspeak_with_url(url)?;
+            return Ok(true);
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            return Ok(false);
+        }
+    }
+    launch_if_installed_and_stopped()
 }
 
 /// Starts TeamSpeak 3 if it is installed and not already running.

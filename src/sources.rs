@@ -799,6 +799,7 @@ mod tests {
             autoconfig_url: String::new(),
             destination: destination.display().to_string(),
             modset: None,
+            swifty_optionals: Vec::new(),
         };
 
         let sources = effective_sources(Vec::new(), std::slice::from_ref(&repo));
