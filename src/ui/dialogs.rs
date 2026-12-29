@@ -24,6 +24,7 @@ use crate::{
 pub(super) enum Dialog {
     Group(GroupForm),
     Server(ServerForm),
+    DirectConnect(DirectConnectForm),
     Repository(RepositoryForm),
     Modsets,
     Profiles,
@@ -54,6 +55,7 @@ pub(super) struct ServerForm {
     address: String,
     port: String,
     password: String,
+    teamspeak_url: String,
     show_password: bool,
     error: Option<String>,
 }
@@ -66,10 +68,20 @@ impl ServerForm {
             address: server.address.clone(),
             port: server.port.to_string(),
             password: server.password.clone().unwrap_or_default(),
+            teamspeak_url: server.teamspeak_url.clone().unwrap_or_default(),
             show_password: false,
             error: None,
         }
     }
+}
+
+#[derive(Default)]
+pub(super) struct DirectConnectForm {
+    pub address: String,
+    pub port: String,
+    pub password: String,
+    pub show_password: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Default)]
@@ -141,6 +153,7 @@ impl App {
             let keep = match dialog {
                 Dialog::Group(form) => self.group_dialog(ctx, form),
                 Dialog::Server(form) => self.server_dialog(ctx, form),
+                Dialog::DirectConnect(form) => self.direct_connect_dialog(ctx, form),
                 Dialog::Repository(form) => self.repository_dialog(ctx, form),
                 Dialog::Modsets => self.modsets_dialog(ctx),
                 Dialog::Profiles => self.profiles_dialog(ctx),
@@ -230,7 +243,7 @@ impl App {
             "Add server"
         };
         let mut answer = Answer::Open;
-        let closed = kit::modal(ctx, "server", vec2(460.0, 400.0), |ui, area| {
+        let closed = kit::modal(ctx, "server", vec2(460.0, 476.0), |ui, area| {
             let mut y = title_row(ui, area, title);
             field(ui, area, &mut y, "Name", &mut form.name, "", false);
             field(
@@ -243,6 +256,15 @@ impl App {
                 true,
             );
             field(ui, area, &mut y, "Port", &mut form.port, "2302", true);
+            field(
+                ui,
+                area,
+                &mut y,
+                "TeamSpeak server (optional)",
+                &mut form.teamspeak_url,
+                "ts3server://ts.unit.org?channel=Lobby",
+                true,
+            );
             let (left, width) = (area.left() + 24.0, area.width() - 48.0);
             let password_label = if self.options.settings.use_keyring && crate::secrets::available()
             {
@@ -300,12 +322,24 @@ impl App {
                 form.error = Some("Port must be a number up to 65535".into());
                 return Some(Dialog::Server(form));
             };
+            let teamspeak_url = if form.teamspeak_url.trim().is_empty() {
+                None
+            } else {
+                match crate::launcher_options::normalize_teamspeak_url(&form.teamspeak_url) {
+                    Ok(url) => Some(url),
+                    Err(error) => {
+                        form.error = Some(error);
+                        return Some(Dialog::Server(form));
+                    }
+                }
+            };
             let server = SavedServer {
                 id: form.id.clone().unwrap_or_else(|| new_id("server")),
                 name: form.name.trim().into(),
                 address: form.address.trim().into(),
                 port,
                 password: (!form.password.is_empty()).then(|| form.password.clone()),
+                teamspeak_url,
             };
             let mut settings = self.options.settings.clone();
             match settings
@@ -325,6 +359,84 @@ impl App {
             return None;
         }
         (!closed && matches!(answer, Answer::Open)).then_some(Dialog::Server(form))
+    }
+
+    fn direct_connect_dialog(
+        &mut self,
+        ctx: &Context,
+        mut form: DirectConnectForm,
+    ) -> Option<Dialog> {
+        let mut answer = Answer::Open;
+        let closed = kit::modal(ctx, "direct-connect", vec2(440.0, 336.0), |ui, area| {
+            let mut y = title_row(ui, area, "Direct Connect");
+            field(
+                ui,
+                area,
+                &mut y,
+                "Address",
+                &mut form.address,
+                "IP or hostname",
+                true,
+            );
+            field(ui, area, &mut y, "Port", &mut form.port, "2302", true);
+            let (left, width) = (area.left() + 24.0, area.width() - 48.0);
+            kit::text(
+                ui,
+                rect(left, y, width, 18.0),
+                "Password (not saved)",
+                Font::Medium.id(11.5),
+                kit::colors().secondary,
+                Align::Min,
+            );
+            let toggle_width = 64.0;
+            kit::password_input(
+                ui,
+                rect(left, y + 22.0, width - toggle_width - 8.0, 36.0),
+                "Password (not saved)",
+                &mut form.password,
+                "Optional",
+                form.show_password,
+            );
+            if kit::button(if form.show_password { "Hide" } else { "Show" })
+                .size(11.5)
+                .show(
+                    ui,
+                    rect(left + width - toggle_width, y + 22.0, toggle_width, 36.0),
+                )
+                .clicked()
+            {
+                form.show_password = !form.show_password;
+            }
+            answer = buttons(
+                ui,
+                area,
+                kit::button("Connect & Launch").primary(),
+                !form.address.trim().is_empty(),
+                form.error.as_deref(),
+            );
+        });
+        if matches!(answer, Answer::Accept) {
+            let port = match form.port.trim() {
+                "" => Ok(2302),
+                port => port.parse::<u16>(),
+            };
+            let Some(port) = port.ok().filter(|p| *p > 0) else {
+                form.error = Some("Port must be a number from 1 to 65535".into());
+                return Some(Dialog::DirectConnect(form));
+            };
+            let address = form.address.trim().to_owned();
+            if address.is_empty() || address.contains(['\0', ' ', ';', '/', '\\']) {
+                form.error = Some("Enter a valid server IP or hostname".into());
+                return Some(Dialog::DirectConnect(form));
+            }
+            self.launch_direct_connect(crate::game_launch::DirectConnect {
+                address,
+                port,
+                password: (!form.password.is_empty()).then_some(form.password),
+            });
+            return None;
+        }
+        (!closed && matches!(answer, Answer::Open)).then_some(Dialog::DirectConnect(form))
     }
 
     fn repository_dialog(&mut self, ctx: &Context, mut form: RepositoryForm) -> Option<Dialog> {
@@ -1023,6 +1135,22 @@ impl App {
                 }
             }
             if has_warning {
+                if let Some(report) = launch
+                    .warning
+                    .as_ref()
+                    .filter(|w| !w.server_mods.is_empty())
+                    && kit::button("Match Server Mods")
+                        .show(ui, rect(left, area.bottom() - 64.0, 152.0, 36.0))
+                        .clicked()
+                {
+                    let report = report.clone();
+                    let name = self
+                        .server()
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| "Server".into());
+                    self.match_server_mods(&name, &report);
+                    close = true;
+                }
                 if kit::button("Cancel")
                     .show(
                         ui,
@@ -1119,6 +1247,23 @@ fn missing_dialog(ctx: &Context, missing: Missing) -> Option<Dialog> {
                 let place = kit::inset_right(row, 24.0, 116.0, 28.0);
                 match link {
                     Some(link) => {
+                        if let Some(ws_id) = link
+                            .rsplit_once("id=")
+                            .and_then(|(_, id)| id.parse::<u64>().ok())
+                        {
+                            let client_place = rect(place.left() - 110.0, place.top(), 102.0, 28.0);
+                            if kit::button("Steam Client")
+                                .size(11.0)
+                                .salt((index, "steam"))
+                                .show(ui, client_place)
+                                .on_hover_text("Open directly in the Steam desktop client")
+                                .clicked()
+                            {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                                    "steam://url/CommunityFilePage/{ws_id}"
+                                )));
+                            }
+                        }
                         if kit::button("Open in Steam")
                             .size(11.5)
                             .salt(index)

@@ -149,6 +149,7 @@ enum Event {
     Repository(repositories::Event),
     Preset(presets::Event),
     Server(String, Result<ServerStatus, String>),
+    ServerPlayers(String, Result<Vec<server_query::ServerPlayer>, String>),
     ServerCompatibility(String, CompatibilityReport),
     ExternalApps(external_apps::Event),
     ExternalAppsRunning(bool),
@@ -720,6 +721,7 @@ impl App {
                 Event::Repository(event) => self.repository_event(event),
                 Event::Preset(event) => self.preset_event(event),
                 Event::Server(server, result) => self.online.set_status(server, result),
+                Event::ServerPlayers(server, result) => self.online.set_players(server, result),
                 Event::ServerCompatibility(server_id, report) => {
                     let message = report.summary();
                     let has_issues = report.has_issues();
@@ -883,13 +885,182 @@ impl App {
             return Some(format!("{missing} missing"));
         }
         let mut names = HashSet::new();
-        let duplicates = self
-            .modline
-            .iter()
-            .filter_map(|id| self.addon(id))
-            .filter(|addon| !names.insert(addon.folder.to_lowercase()))
-            .count();
-        (duplicates > 0).then(|| kit::count(duplicates, "duplicate"))
+        let mut workshop_ids = HashSet::new();
+        let mut duplicates = 0usize;
+        let mut has_cba = false;
+        let mut needs_cba = false;
+        for addon in self.modline.iter().filter_map(|id| self.addon(id)) {
+            let folder_lower = addon.folder.to_lowercase();
+            let name_lower = addon.name.to_lowercase();
+            let dup_name = !names.insert(folder_lower.clone());
+            let dup_ws = addon
+                .workshop_id
+                .filter(|id| *id > 0)
+                .is_some_and(|id| !workshop_ids.insert(id));
+            if dup_name || dup_ws {
+                duplicates += 1;
+            }
+            if addon.workshop_id == Some(450_814_997)
+                || folder_lower.contains("cba_a3")
+                || name_lower.contains("cba_a3")
+                || name_lower.contains("community base addons")
+            {
+                has_cba = true;
+            }
+            if matches!(
+                addon.workshop_id,
+                Some(463_939_057 | 751_965_892 | 894_678_801)
+            ) || folder_lower == "@ace"
+                || folder_lower == "@acre2"
+                || folder_lower.contains("task_force_radio")
+                || folder_lower.contains("tfar")
+            {
+                needs_cba = true;
+            }
+        }
+        if duplicates > 0 {
+            return Some(kit::count(duplicates, "duplicate"));
+        }
+        if needs_cba && !has_cba {
+            return Some("Missing CBA_A3 dependency".into());
+        }
+        None
+    }
+
+    /// Creates or updates a `Server: <name>` addon group matching all locally
+    /// installed mods/DLCs from a server's `A2S_RULES` report, activates it,
+    /// and opens the Missing dialog for any server mods not installed locally.
+    pub(super) fn match_server_mods(&mut self, server_name: &str, report: &CompatibilityReport) {
+        if !self.may_save() || report.server_mods.is_empty() {
+            return;
+        }
+        let mut ids: Vec<String> = Vec::new();
+        let mut missing_items: Vec<(String, Option<String>)> = Vec::new();
+        for server_mod in &report.server_mods {
+            if server_mod.dlc {
+                let installed = u32::try_from(server_mod.steam_id).ok().and_then(|app_id| {
+                    self.dlc.dlcs.iter().find(|dlc| {
+                        dlc.app_id == app_id && matches!(dlc.status, dlc::DlcStatus::Installed)
+                    })
+                });
+                match installed {
+                    Some(dlc) => {
+                        let id = format!("dlc:{}", dlc.handle);
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    None => {
+                        let label = if server_mod.name.trim().is_empty() {
+                            format!("Creator DLC ({})", server_mod.steam_id)
+                        } else {
+                            server_mod.name.trim().to_owned()
+                        };
+                        missing_items.push((label, server_mod.web_url()));
+                    }
+                }
+            } else {
+                let norm = server_mod
+                    .name
+                    .trim()
+                    .trim_start_matches('@')
+                    .to_ascii_lowercase();
+                let found = self
+                    .catalog
+                    .iter()
+                    .find(|addon| {
+                        server_mod.steam_id > 0 && addon.workshop_id == Some(server_mod.steam_id)
+                    })
+                    .or_else(|| {
+                        (!norm.is_empty()).then(|| {
+                            self.catalog.iter().find(|addon| {
+                                addon
+                                    .name
+                                    .trim()
+                                    .trim_start_matches('@')
+                                    .to_ascii_lowercase()
+                                    == norm
+                                    || addon
+                                        .folder
+                                        .trim()
+                                        .trim_start_matches('@')
+                                        .to_ascii_lowercase()
+                                        == norm
+                            })
+                        })?
+                    });
+                match found {
+                    Some(addon) => {
+                        if !ids.contains(&addon.id) {
+                            ids.push(addon.id.clone());
+                        }
+                    }
+                    None => {
+                        let label = if server_mod.name.trim().is_empty() {
+                            format!("Workshop Mod {}", server_mod.steam_id)
+                        } else {
+                            server_mod.name.trim().to_owned()
+                        };
+                        missing_items.push((label, server_mod.web_url()));
+                    }
+                }
+            }
+        }
+        if ids.is_empty() {
+            self.report(Err(
+                "None of the server's required mods are installed locally".into(),
+            ));
+        } else {
+            let group_name = format!("Server: {server_name}");
+            let mut groups = self.groups.clone();
+            let group_id = if let Some(existing) = groups
+                .iter_mut()
+                .find(|g| g.name.eq_ignore_ascii_case(&group_name))
+            {
+                existing.addon_ids = ids;
+                existing.id.clone()
+            } else {
+                let id = new_id("group");
+                groups.push(AddonGroup {
+                    id: id.clone(),
+                    name: group_name.clone(),
+                    addon_ids: ids,
+                    source: None,
+                });
+                id
+            };
+            self.save_groups(groups);
+            let mut selection = self.selection.clone();
+            selection.active_group_ids = vec![group_id.clone()];
+            selection.disabled.remove(&group_id);
+            self.save_selection(selection);
+            self.addons.open_groups.insert(group_id);
+            self.report(Ok(format!(
+                "Activated {group_name} ({} matched, {} missing)",
+                report.server_mods.len() - missing_items.len(),
+                missing_items.len()
+            )));
+        }
+        if !missing_items.is_empty() {
+            self.dialog = Some(dialogs::Dialog::Missing(presets::Missing {
+                group: server_name.to_owned(),
+                items: missing_items,
+            }));
+        }
+    }
+
+    pub(super) fn launch_direct_connect(&mut self, direct: game_launch::DirectConnect) {
+        self.launch = Some(dialogs::Launch::new(false));
+        let addons = self.launch_inputs();
+        let profile = self.selection.player_profile.clone();
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let on_step = |step| worker.send(Event::Launching(step));
+            let result =
+                game_launch::launch_with_direct(addons, None, Some(direct), None, profile, on_step)
+                    .map(|_| ());
+            worker.send(Event::Launched(result));
+        });
     }
 
     /// Re-scans local Eden Editor missions for the active player profile off the UI thread.
@@ -1050,6 +1221,9 @@ impl App {
 
         self.launch = Some(dialogs::Launch::new(false));
         let addons = self.launch_inputs();
+        let ts_url = selected_server
+            .as_ref()
+            .and_then(|server| server.teamspeak_url.clone());
         let server = selected_server.map(|server| server.id);
         let mission = server
             .is_none()
@@ -1073,7 +1247,9 @@ impl App {
                     "{names} TeamSpeak plugin is missing or out of date — open External Apps to install it"
                 ))));
             } else if launch_teamspeak {
-                if let Err(error) = crate::voice_plugins::launch_if_installed_and_stopped() {
+                if let Err(error) = crate::voice_plugins::launch_if_installed_and_stopped_with_url(
+                    ts_url.as_deref(),
+                ) {
                     worker.send(Event::Notice(Err(format!(
                         "Could not start TeamSpeak: {error}"
                     ))));

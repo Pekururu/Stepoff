@@ -127,6 +127,7 @@ mod tests {
                 address: "192.0.2.1".into(),
                 port: 2302,
                 password: Some("secret".into()),
+                teamspeak_url: None,
             }],
             ..Default::default()
         };

@@ -11,7 +11,28 @@ use crate::sources::DiscoveredAddon;
 
 const REQUEST: &[u8] = b"\xff\xff\xff\xffTSource Engine Query\0";
 const RULES_REQUEST: &[u8] = b"\xff\xff\xff\xffV\xff\xff\xff\xff";
+const PLAYER_REQUEST: &[u8] = b"\xff\xff\xff\xffU\xff\xff\xff\xff";
 const TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerPlayer {
+    pub name: String,
+    pub score: i32,
+    pub duration_secs: f32,
+}
+
+impl ServerPlayer {
+    pub fn duration_label(&self) -> String {
+        let secs = self.duration_secs.max(0.0) as u64;
+        if secs < 60 {
+            format!("{secs}s")
+        } else if secs < 3600 {
+            format!("{}m", secs / 60)
+        } else {
+            format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerStatus {
@@ -29,6 +50,25 @@ pub struct ServerMod {
     pub dlc: bool,
 }
 
+impl ServerMod {
+    pub fn web_url(&self) -> Option<String> {
+        if self.steam_id == 0 {
+            return None;
+        }
+        if self.dlc {
+            Some(format!(
+                "https://store.steampowered.com/app/{}",
+                self.steam_id
+            ))
+        } else {
+            Some(format!(
+                "https://steamcommunity.com/sharedfiles/filedetails/?id={}",
+                self.steam_id
+            ))
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerRules {
     pub mods: Vec<ServerMod>,
@@ -41,6 +81,9 @@ pub struct CompatibilityReport {
     pub matched_mods: usize,
     pub total_server_mods: usize,
     pub missing_mods: Vec<String>,
+    pub missing_entries: Vec<ServerMod>,
+    pub extra_mods: Vec<String>,
+    pub server_mods: Vec<ServerMod>,
     pub pending_repo_updates: Vec<String>,
     pub truncated: bool,
     pub query_error: Option<String>,
@@ -48,7 +91,9 @@ pub struct CompatibilityReport {
 
 impl CompatibilityReport {
     pub fn has_issues(&self) -> bool {
-        !self.missing_mods.is_empty() || !self.pending_repo_updates.is_empty()
+        !self.missing_mods.is_empty()
+            || !self.extra_mods.is_empty()
+            || !self.pending_repo_updates.is_empty()
     }
 
     pub fn summary(&self) -> String {
@@ -58,6 +103,14 @@ impl CompatibilityReport {
                 let count = self.missing_mods.len();
                 parts.push(format!(
                     "Missing {} server {}",
+                    count,
+                    if count == 1 { "mod" } else { "mods" }
+                ));
+            }
+            if !self.extra_mods.is_empty() {
+                let count = self.extra_mods.len();
+                parts.push(format!(
+                    "{} extra {}",
                     count,
                     if count == 1 { "mod" } else { "mods" }
                 ));
@@ -101,6 +154,18 @@ impl CompatibilityReport {
             }
             if self.missing_mods.len() > 12 {
                 lines.push(format!("  • …and {} more", self.missing_mods.len() - 12));
+            }
+        }
+        if !self.extra_mods.is_empty() {
+            lines.push(format!(
+                "Extra local mods not listed by server ({}):",
+                self.extra_mods.len()
+            ));
+            for item in self.extra_mods.iter().take(12) {
+                lines.push(format!("  • {item}"));
+            }
+            if self.extra_mods.len() > 12 {
+                lines.push(format!("  • …and {} more", self.extra_mods.len() - 12));
             }
         }
         if !self.pending_repo_updates.is_empty() {
@@ -214,6 +279,91 @@ pub fn query_rules(address: &str, port: u16) -> Result<ServerRules, String> {
     ask().or_else(|_| ask())
 }
 
+/// Queries Valve's `A2S_PLAYER` endpoint to list currently connected players
+/// and their session durations.
+pub fn query_players(address: &str, port: u16) -> Result<Vec<ServerPlayer>, String> {
+    let target = query_socket_addr(address, port)?;
+    let local = if target.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let ask = || -> Result<Vec<ServerPlayer>, String> {
+        let socket = UdpSocket::bind(local).map_err(|_| "Could not open UDP socket".to_owned())?;
+        socket
+            .connect(target)
+            .map_err(|_| "Could not connect to query port".to_owned())?;
+        socket
+            .set_read_timeout(Some(TIMEOUT))
+            .map_err(|_| "Could not configure timeout".to_owned())?;
+
+        let mut request = PLAYER_REQUEST.to_vec();
+        let mut buffer = [0u8; 4096];
+        for _ in 0..3 {
+            socket
+                .send(&request)
+                .map_err(|_| "Failed to send player query".to_owned())?;
+            let size = socket
+                .recv(&mut buffer)
+                .map_err(|_| "No reply from server".to_owned())?;
+            match &buffer[..size] {
+                [0xff, 0xff, 0xff, 0xff, b'A', challenge @ ..] if challenge.len() == 4 => {
+                    request.truncate(5);
+                    request.extend_from_slice(challenge);
+                }
+                [0xff, 0xff, 0xff, 0xff, b'D', payload @ ..] => {
+                    return parse_players_payload(payload);
+                }
+                _ => return Err("Unexpected player list reply".into()),
+            }
+        }
+        Err("Server challenge did not complete".into())
+    };
+    ask().or_else(|_| ask())
+}
+
+fn parse_players_payload(payload: &[u8]) -> Result<Vec<ServerPlayer>, String> {
+    let Some(&count) = payload.first() else {
+        return Err("Truncated player list".into());
+    };
+    let mut pos = 1usize;
+    let mut players = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        if pos >= payload.len() {
+            break;
+        }
+        // Index byte
+        pos += 1;
+        let Some(end) = payload[pos..].iter().position(|&b| b == 0) else {
+            break;
+        };
+        let name = String::from_utf8_lossy(&payload[pos..pos + end])
+            .trim()
+            .to_owned();
+        pos += end + 1;
+        if pos + 8 > payload.len() {
+            break;
+        }
+        let score = i32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap());
+        let duration_secs = f32::from_le_bytes(payload[pos + 4..pos + 8].try_into().unwrap());
+        pos += 8;
+        if !name.is_empty() {
+            players.push(ServerPlayer {
+                name,
+                score,
+                duration_secs,
+            });
+        }
+    }
+    players.sort_by(|a, b| {
+        b.duration_secs
+            .partial_cmp(&a.duration_secs)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(players)
+}
+
 /// Compares a server's `A2S_RULES` mod list against the active load order and
 /// known pending repository updates.
 pub fn compare_mods(
@@ -249,8 +399,23 @@ pub fn compare_mods(
         .collect();
     let active_dlcs: HashSet<u32> = active_dlc_app_ids.iter().copied().collect();
 
+    let server_workshop_ids: HashSet<u64> = rules
+        .mods
+        .iter()
+        .filter(|m| !m.dlc && m.steam_id > 0)
+        .map(|m| m.steam_id)
+        .collect();
+    let server_names: HashSet<String> = rules
+        .mods
+        .iter()
+        .filter(|m| !m.dlc)
+        .map(|m| normalize_mod_name(&m.name))
+        .filter(|name| !name.is_empty())
+        .collect();
+
     let mut matched = 0usize;
     let mut missing = Vec::new();
+    let mut missing_entries = Vec::new();
     for server_mod in &rules.mods {
         let present = if server_mod.dlc {
             u32::try_from(server_mod.steam_id).is_ok_and(|app_id| active_dlcs.contains(&app_id))
@@ -282,6 +447,27 @@ pub fn compare_mods(
                 "Unknown mod".into()
             };
             missing.push(label);
+            missing_entries.push(server_mod.clone());
+        }
+    }
+
+    // Only flag extra client mods when the server returned a complete mod list.
+    let mut extra_mods = Vec::new();
+    if !rules.truncated && !rules.mods.is_empty() {
+        for addon in active_addons {
+            let by_id = addon
+                .workshop_id
+                .is_some_and(|id| server_workshop_ids.contains(&id));
+            let by_name = server_names.contains(&normalize_mod_name(&addon.name))
+                || server_names.contains(&normalize_mod_name(&addon.folder));
+            if !by_id && !by_name {
+                let label = if addon.folder.starts_with('@') {
+                    addon.folder.clone()
+                } else {
+                    addon.name.clone()
+                };
+                extra_mods.push(label);
+            }
         }
     }
 
@@ -289,6 +475,9 @@ pub fn compare_mods(
         matched_mods: matched,
         total_server_mods: rules.mods.len(),
         missing_mods: missing,
+        missing_entries,
+        extra_mods,
+        server_mods: rules.mods.clone(),
         pending_repo_updates,
         truncated: rules.truncated,
         query_error: None,
@@ -641,5 +830,74 @@ mod tests {
     fn cut_off_replies_are_refused() {
         assert_eq!(parse(b"\x11Unit\0Altis\0Arma3\0Op\0\0\0\x20", 1), None);
         assert_eq!(parse(b"", 1), None);
+    }
+
+    #[test]
+    fn queries_a2s_player_list_and_flags_extra_client_mods() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port() - 1;
+        std::thread::spawn(move || {
+            let mut buffer = [0; 64];
+            let (size, from) = server.recv_from(&mut buffer).unwrap();
+            assert_eq!(&buffer[..size], PLAYER_REQUEST);
+            server.send_to(b"\xff\xff\xff\xffA4321", from).unwrap();
+            let (size, from) = server.recv_from(&mut buffer).unwrap();
+            assert_eq!(&buffer[..size], b"\xff\xff\xff\xffU4321");
+
+            let mut reply = Vec::new();
+            reply.extend_from_slice(b"\xff\xff\xff\xffD");
+            reply.push(2); // 2 players
+            reply.push(0);
+            reply.extend_from_slice(b"Bravo\0");
+            reply.extend_from_slice(&5i32.to_le_bytes());
+            reply.extend_from_slice(&120.0f32.to_le_bytes());
+            reply.push(1);
+            reply.extend_from_slice(b"Alpha\0");
+            reply.extend_from_slice(&12i32.to_le_bytes());
+            reply.extend_from_slice(&4200.0f32.to_le_bytes());
+            server.send_to(&reply, from).unwrap();
+        });
+
+        let players = query_players("127.0.0.1", port).unwrap();
+        assert_eq!(players.len(), 2);
+        assert_eq!(players[0].name, "Alpha");
+        assert_eq!(players[0].duration_label(), "1h 10m");
+        assert_eq!(players[1].name, "Bravo");
+        assert_eq!(players[1].duration_label(), "2m");
+
+        // Complete (non-truncated) server rules should flag extra local mods.
+        let rules = ServerRules {
+            mods: vec![ServerMod {
+                name: "CBA_A3".into(),
+                steam_id: 450_814_997,
+                dlc: false,
+            }],
+            truncated: false,
+        };
+        let cba = DiscoveredAddon {
+            id: "path:/mods/@CBA_A3".into(),
+            name: "CBA_A3".into(),
+            folder: "@CBA_A3".into(),
+            subfolder: String::new(),
+            path: "/mods/@CBA_A3".into(),
+            source_kind: SourceKind::Custom,
+            source_id: "s".into(),
+            workshop_id: Some(450_814_997),
+            is_repository: false,
+        };
+        let dev = DiscoveredAddon {
+            id: "path:/mods/@LocalDev".into(),
+            name: "Local Dev".into(),
+            folder: "@LocalDev".into(),
+            subfolder: String::new(),
+            path: "/mods/@LocalDev".into(),
+            source_kind: SourceKind::Custom,
+            source_id: "s".into(),
+            workshop_id: None,
+            is_repository: false,
+        };
+        let report = compare_mods(Ok(&rules), &[&cba, &dev], &[], Vec::new());
+        assert_eq!(report.extra_mods, vec!["@LocalDev"]);
+        assert!(report.has_issues());
     }
 }

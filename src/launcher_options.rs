@@ -13,6 +13,9 @@ pub struct SavedServer {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Optional `ts3server://...` URI to auto-connect TeamSpeak 3 when joining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teamspeak_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -269,6 +272,7 @@ pub(crate) fn load() -> Result<LauncherSettings, String> {
             address,
             port: settings.server_port.take().unwrap_or(2302),
             password: None,
+            teamspeak_url: None,
         });
         settings.selected_server_id = Some("imported-server".into());
     }
@@ -483,6 +487,9 @@ fn validate(settings: &LauncherSettings) -> Result<(), String> {
         }) {
             return Err(format!("invalid password for server {}", server.name));
         }
+        if let Some(ts) = server.teamspeak_url.as_deref() {
+            normalize_teamspeak_url(ts)?;
+        }
     }
     if settings
         .selected_server_id
@@ -506,6 +513,37 @@ fn validate(settings: &LauncherSettings) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn normalize_teamspeak_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("TeamSpeak address is empty".into());
+    }
+    if trimmed.len() > 512
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err("TeamSpeak address contains invalid characters".into());
+    }
+    let normalized = if trimmed.contains("://") {
+        if !trimmed
+            .get(..12)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ts3server://"))
+        {
+            return Err("TeamSpeak link must start with ts3server://".into());
+        }
+        trimmed.to_owned()
+    } else {
+        format!("ts3server://{trimmed}")
+    };
+    let parsed = url::Url::parse(&normalized)
+        .map_err(|_| "TeamSpeak address is not a valid ts3server:// URL".to_owned())?;
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("TeamSpeak address has no host".into());
+    }
+    Ok(normalized)
 }
 
 pub(crate) fn validate_profile(profile: &str) -> Result<(), String> {
@@ -826,6 +864,7 @@ port = 2302
                 address: "play.example.org".into(),
                 port: 2302,
                 password: None,
+                teamspeak_url: None,
             }],
             selected_server_id: Some("unit".into()),
             ..Default::default()

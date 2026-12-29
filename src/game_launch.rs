@@ -50,9 +50,35 @@ pub enum LaunchStep {
     Game,
 }
 
+/// An ad-hoc server target for Quick Direct Connect without saving a favorite.
+#[derive(Clone, Debug)]
+pub struct DirectConnect {
+    pub address: String,
+    pub port: u16,
+    pub password: Option<String>,
+}
+
 pub fn launch(
     addons: Vec<LaunchAddonInput>,
     selected_server_id: Option<String>,
+    selected_mission: Option<String>,
+    player_profile: Option<String>,
+    on_step: impl Fn(LaunchStep),
+) -> Result<ProcessLaunchResult, String> {
+    launch_with_direct(
+        addons,
+        selected_server_id,
+        None,
+        selected_mission,
+        player_profile,
+        on_step,
+    )
+}
+
+pub fn launch_with_direct(
+    addons: Vec<LaunchAddonInput>,
+    selected_server_id: Option<String>,
+    direct_connect: Option<DirectConnect>,
     selected_mission: Option<String>,
     player_profile: Option<String>,
     on_step: impl Fn(LaunchStep),
@@ -114,6 +140,7 @@ pub fn launch(
     }
 
     let mission_arg = if selected_server_id.is_none()
+        && direct_connect.is_none()
         && let Some(mission) = selected_mission.as_deref()
     {
         let canonical = validate_mission_file(Path::new(mission))?;
@@ -131,10 +158,11 @@ pub fn launch(
         None
     };
 
-    let arguments = launch_arguments(
+    let arguments = launch_arguments_full(
         &settings,
         &ordered,
         selected_server_id.as_deref(),
+        direct_connect.as_ref(),
         mission_arg.as_deref(),
         player_profile.as_deref(),
         false,
@@ -223,6 +251,26 @@ fn launch_arguments(
     player_profile: Option<&str>,
     hide_password: bool,
 ) -> Result<Vec<String>, String> {
+    launch_arguments_full(
+        settings,
+        ordered,
+        selected_server_id,
+        None,
+        selected_mission,
+        player_profile,
+        hide_password,
+    )
+}
+
+fn launch_arguments_full(
+    settings: &crate::launcher_options::LauncherSettings,
+    ordered: &[String],
+    selected_server_id: Option<&str>,
+    direct_connect: Option<&DirectConnect>,
+    selected_mission: Option<&str>,
+    player_profile: Option<&str>,
+    hide_password: bool,
+) -> Result<Vec<String>, String> {
     let mut arguments = crate::launcher_options::arguments(settings);
     #[cfg(windows)]
     if uses_battleye(settings) {
@@ -240,7 +288,24 @@ fn launch_arguments(
         }
         arguments.push(format!("-name={profile}"));
     }
-    if let Some(server_id) = selected_server_id {
+    if let Some(direct) = direct_connect {
+        let addr = direct.address.trim();
+        if addr.is_empty() || addr.contains(['\0', ' ', ';', '/', '\\']) || direct.port == 0 {
+            return Err("invalid direct connect address or port".into());
+        }
+        arguments.push(format!("-connect={addr}"));
+        arguments.push(format!("-port={}", direct.port));
+        if let Some(password) = direct.password.as_deref().filter(|p| !p.is_empty()) {
+            arguments.push(format!(
+                "-password={}",
+                if hide_password {
+                    "••••"
+                } else {
+                    password
+                }
+            ));
+        }
+    } else if let Some(server_id) = selected_server_id {
         let server = settings
             .servers
             .iter()
@@ -265,6 +330,7 @@ fn launch_arguments(
     // Arma 3 opens a local mission directly in the Eden Editor when its
     // `mission.sqm` path is passed as a positional startup argument.
     if selected_server_id.is_none()
+        && direct_connect.is_none()
         && let Some(mission) = selected_mission.filter(|value| !value.is_empty())
     {
         arguments.push(mission.to_owned());
@@ -556,6 +622,7 @@ mod argument_tests {
                 address: "example.invalid".into(),
                 port: 2302,
                 password: Some("fixture-secret".into()),
+                teamspeak_url: None,
             }],
             ..Default::default()
         };
