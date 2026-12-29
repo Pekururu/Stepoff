@@ -150,6 +150,7 @@ impl App {
     pub(super) fn profiles_dialog(&mut self, ctx: &Context) -> Option<Dialog> {
         let mut profiles = self.current_profiles();
         let (mut switch, mut next, mut close) = (None, None, false);
+        let mut shortcut_for: Option<String> = None;
         let mut reorder: Option<(usize, usize)> = None;
         let height = kit::dialog_height(140.0, 54.0 * profiles.profiles.len() as f32, 440.0);
         let closed = kit::modal(ctx, "profiles", vec2(600.0, height), |ui, area| {
@@ -219,7 +220,7 @@ impl App {
                     let line = |y: f32| {
                         Rect::from_min_max(
                             pos2(text_left, row.top() + y),
-                            pos2(row.right() - 200.0, row.top() + y + 18.0),
+                            pos2(row.right() - 242.0, row.top() + y + 18.0),
                         )
                     };
                     kit::text(
@@ -241,7 +242,7 @@ impl App {
                     if active {
                         kit::text(
                             ui,
-                            kit::inset_right(row, 104.0, 76.0, 28.0),
+                            kit::inset_right(row, 146.0, 76.0, 28.0),
                             "In use",
                             Font::Medium.id(11.5),
                             kit::colors().accent,
@@ -250,10 +251,20 @@ impl App {
                     } else if kit::button("Use")
                         .size(11.5)
                         .salt(&profile.id)
-                        .show(ui, kit::inset_right(row, 104.0, 76.0, 28.0))
+                        .show(ui, kit::inset_right(row, 146.0, 76.0, 28.0))
                         .clicked()
                     {
                         switch = Some(profile.id.clone());
+                    }
+                    if kit::icon_button(
+                        "external-link",
+                        &format!("Create desktop shortcut for {}", profile.name),
+                    )
+                    .show(ui, kit::inset_right(row, 104.0, 34.0, 28.0))
+                    .on_hover_text("Create a desktop shortcut that launches Arma with this profile")
+                    .clicked()
+                    {
+                        shortcut_for = Some(profile.name.clone());
                     }
                     if kit::icon_button("settings", &format!("Edit {}", profile.name))
                         .show(ui, kit::inset_right(row, 62.0, 34.0, 28.0))
@@ -308,6 +319,11 @@ impl App {
                 profiles.profiles.insert(target, moved);
                 self.save_profiles(profiles);
             }
+        }
+        if let Some(profile_name) = shortcut_for {
+            let result = crate::cli::create_profile_shortcut(&profile_name)
+                .map(|path| format!("Shortcut created at {}", path.display()));
+            self.report(result);
         }
         if let Some(id) = switch {
             self.switch_profile(&id);

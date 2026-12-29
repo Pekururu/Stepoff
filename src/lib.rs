@@ -2,7 +2,9 @@ use std::sync::LazyLock;
 
 pub mod addon_groups;
 pub mod arma3sync;
+pub mod bundles;
 mod check_cache;
+pub mod cli;
 pub mod custom_apps;
 #[cfg(target_os = "linux")]
 pub mod diagnostics;
@@ -38,6 +40,7 @@ pub mod updates;
 pub mod voice;
 pub mod voice_plugins;
 pub mod window_state;
+pub mod workshop_collection;
 
 /// Shared lightweight Tokio runtime reused by repository and setup tasks so
 /// each operation does not spawn and tear down a full OS thread pool.

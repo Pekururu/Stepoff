@@ -2,6 +2,7 @@
 
 use eframe::egui;
 use stepoff::{
+    cli,
     single_instance::{self, Acquisition, InstanceMessage},
     window_state::{self, WindowState},
 };
@@ -48,11 +49,18 @@ fn main() -> eframe::Result {
         }
     }
 
-    let open_file = std::env::args_os()
-        .skip(1)
-        .map(std::path::PathBuf::from)
-        .find(|path| path.is_file());
-    let message = open_file
+    let request = cli::parse(std::env::args_os().skip(1));
+    if request.print_version {
+        println!("stepoff {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if request.print_help {
+        print!("{}", cli::help_text());
+        return Ok(());
+    }
+
+    let message = request
+        .open_file
         .clone()
         .map(InstanceMessage::OpenFile)
         .unwrap_or(InstanceMessage::Focus);
@@ -67,7 +75,7 @@ fn main() -> eframe::Result {
         Ok(Box::new(stepoff::ui::App::new_with_startup(
             &cc.egui_ctx,
             primary,
-            open_file,
+            request,
         )))
     })
 }

@@ -36,6 +36,7 @@ pub(super) enum Dialog {
     SyncPlan(String),
     CustomApps(CustomAppsForm),
     RptViewer(RptViewerState),
+    WorkshopCollection(WorkshopCollectionForm),
     Confirm(Confirm),
     News,
     Import(Import),
@@ -102,6 +103,13 @@ pub(super) struct RptViewerState {
     pub errors_only: bool,
     pub content: String,
     pub notice: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct WorkshopCollectionForm {
+    pub input: String,
+    pub busy: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Default)]
@@ -183,6 +191,7 @@ impl App {
                 Dialog::SyncPlan(id) => self.sync_plan_dialog(ctx, id),
                 Dialog::CustomApps(form) => self.custom_apps_dialog(ctx, form),
                 Dialog::RptViewer(state) => self.rpt_viewer_dialog(ctx, state),
+                Dialog::WorkshopCollection(form) => self.workshop_collection_dialog(ctx, form),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
                 Dialog::News => self.news_dialog(ctx),
                 Dialog::Import(import) => self.import_dialog(ctx, import),
@@ -862,6 +871,54 @@ impl App {
             }
         }
         (!closed && !close).then_some(Dialog::RptViewer(state))
+    }
+
+    fn workshop_collection_dialog(
+        &mut self,
+        ctx: &Context,
+        mut form: WorkshopCollectionForm,
+    ) -> Option<Dialog> {
+        let mut answer = Answer::Open;
+        let closed = kit::modal(
+            ctx,
+            "workshop-collection",
+            vec2(540.0, 226.0),
+            |ui, area| {
+                let mut y = title_row(ui, area, "Import Steam Workshop Collection");
+                field(
+                    ui,
+                    area,
+                    &mut y,
+                    "Collection URL or ID",
+                    &mut form.input,
+                    "https://steamcommunity.com/sharedfiles/filedetails/?id=...",
+                    true,
+                );
+                let label = if form.busy { "Fetching…" } else { "Import" };
+                answer = buttons(
+                    ui,
+                    area,
+                    kit::button(label).primary(),
+                    !form.busy && !form.input.trim().is_empty(),
+                    form.error.as_deref(),
+                );
+            },
+        );
+        if matches!(answer, Answer::Accept) {
+            match crate::workshop_collection::parse_collection_id(&form.input) {
+                Ok(_) => {
+                    form.busy = true;
+                    form.error = None;
+                    self.fetch_workshop_collection(form.input.clone());
+                    return Some(Dialog::WorkshopCollection(form));
+                }
+                Err(error) => {
+                    form.error = Some(error);
+                    return Some(Dialog::WorkshopCollection(form));
+                }
+            }
+        }
+        (!closed && matches!(answer, Answer::Open)).then_some(Dialog::WorkshopCollection(form))
     }
 
     fn repository_dialog(&mut self, ctx: &Context, mut form: RepositoryForm) -> Option<Dialog> {

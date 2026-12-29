@@ -148,6 +148,9 @@ enum Event {
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
     Preset(presets::Event),
+    WorkshopCollection(Result<crate::preset::Preset, String>),
+    BundleImported(Result<String, String>),
+    ConfigRestored(Result<usize, String>),
     Server(String, Result<ServerStatus, String>),
     ServerPlayers(String, Result<Vec<server_query::ServerPlayer>, String>),
     ServerCompatibility(String, CompatibilityReport),
@@ -232,19 +235,20 @@ pub struct App {
     updating: bool,
     instance: Option<crate::single_instance::PrimaryInstance>,
     pending_open_file: Option<PathBuf>,
+    pending_auto_launch: bool,
     window_geometry: crate::window_state::WindowState,
     window_dirty_since: Option<Instant>,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
-        Self::new_with_startup(ctx, None, None)
+        Self::new_with_startup(ctx, None, crate::cli::StartupRequest::default())
     }
 
     pub fn new_with_startup(
         ctx: &egui::Context,
         instance: Option<crate::single_instance::PrimaryInstance>,
-        pending_open_file: Option<PathBuf>,
+        startup: crate::cli::StartupRequest,
     ) -> Self {
         kit::install(ctx);
         let mut errors = Vec::new();
@@ -323,7 +327,8 @@ impl App {
             update: None,
             updating: false,
             instance,
-            pending_open_file,
+            pending_open_file: startup.open_file,
+            pending_auto_launch: startup.auto_launch,
             window_geometry,
             window_dirty_since: None,
             config_error,
@@ -353,8 +358,21 @@ impl App {
             welcome::Start::Updated => app.dialog = Some(dialogs::Dialog::News),
             welcome::Start::Usual => {}
         }
+        if let Some(profile_name) = startup.profile {
+            if let Some(found) = app
+                .profiles
+                .profiles
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(&profile_name))
+                .map(|p| p.id.clone())
+            {
+                app.switch_profile(&found);
+            } else {
+                app.report(Err(format!("Launcher profile '{profile_name}' not found")));
+            }
+        }
         app.scan();
-        if check_on_start {
+        if check_on_start || startup.sync_all {
             app.check_all();
         }
         if app.options.settings.check_for_updates
@@ -720,6 +738,34 @@ impl App {
                 Event::Folder(_, None) => {}
                 Event::Repository(event) => self.repository_event(event),
                 Event::Preset(event) => self.preset_event(event),
+                Event::WorkshopCollection(result) => {
+                    if let Some(dialogs::Dialog::WorkshopCollection(form)) = &mut self.dialog {
+                        form.busy = false;
+                        match result {
+                            Ok(preset) => {
+                                self.dialog = None;
+                                self.preset_event(presets::Event::Opened(Ok(preset)));
+                            }
+                            Err(error) => form.error = Some(error),
+                        }
+                    } else if let Ok(preset) = result {
+                        self.preset_event(presets::Event::Opened(Ok(preset)));
+                    }
+                }
+                Event::BundleImported(result) => {
+                    self.reload_saved_state();
+                    self.report(result);
+                }
+                Event::ConfigRestored(result) => match result {
+                    Ok(count) => {
+                        self.reload_saved_state();
+                        self.report(Ok(format!(
+                            "Restored {} from backup",
+                            kit::count(count, "config file")
+                        )));
+                    }
+                    Err(error) => self.report(Err(error)),
+                },
                 Event::Server(server, result) => self.online.set_status(server, result),
                 Event::ServerPlayers(server, result) => self.online.set_players(server, result),
                 Event::ServerCompatibility(server_id, report) => {
@@ -1572,6 +1618,149 @@ impl App {
         if ui.button("Custom External Apps").clicked() {
             self.open_custom_apps();
         }
+        ui.separator();
+        if ui.button("Import Steam Collection…").clicked() {
+            self.dialog = Some(dialogs::Dialog::WorkshopCollection(Default::default()));
+        }
+        if ui.button("Export Unit Bundle (.stepoff)…").clicked() {
+            self.export_unit_bundle();
+        }
+        if ui.button("Import Unit Bundle (.stepoff)…").clicked() {
+            self.import_unit_bundle_dialog();
+        }
+        ui.separator();
+        if ui.button("Backup Config…").clicked() {
+            self.export_config_backup();
+        }
+        if ui.button("Restore Config…").clicked() {
+            self.restore_config_backup_dialog();
+        }
+    }
+
+    fn reload_saved_state(&mut self) {
+        if let Ok(groups) = addon_groups::list() {
+            self.groups = groups;
+        }
+        if let Ok(selection) = launch_selection::load() {
+            self.modline = selection.modline(&self.groups);
+            self.selection = selection;
+        }
+        if let Ok(profiles) = launcher_profiles::load() {
+            self.profiles = profiles;
+        }
+        if let Ok(settings) = launcher_options::load() {
+            crate::i18n::set_language(&settings.language);
+            self.extra_arguments = launcher::join_arguments(&settings.extra_arguments);
+            self.options.settings = settings;
+        }
+        if let Ok(repos) = crate::repository_store::list() {
+            self.repositories.saved = repos;
+        }
+        if let Ok(look) = crate::look::load() {
+            self.look = look;
+        }
+        self.invalidate_command_preview();
+        self.scan_fresh();
+    }
+
+    pub(super) fn fetch_workshop_collection(&self, input: String) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let result = crate::workshop_collection::fetch(&input);
+            worker.send(Event::WorkshopCollection(result));
+        });
+    }
+
+    fn export_unit_bundle(&self) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Export Stepoff unit bundle")
+                .add_filter("Stepoff bundle", &["stepoff", "json"])
+                .set_file_name("unit-setup.stepoff")
+                .save_file();
+            if let Some(path) = picked {
+                let result = crate::bundles::build_unit_bundle("Stepoff Unit Setup".into())
+                    .and_then(|bundle| crate::bundles::write_unit_bundle(&path, &bundle))
+                    .map(|()| format!("Exported unit bundle to {}", path.display()));
+                worker.send(Event::Notice(result));
+            }
+        });
+    }
+
+    fn import_unit_bundle_dialog(&self) {
+        let default_dest = self
+            .game
+            .clone()
+            .map(PathBuf::from)
+            .or_else(|| crate::persistence::config_path("mods").ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Import Stepoff unit bundle")
+                .add_filter("Stepoff bundle", &["stepoff", "json"])
+                .pick_file();
+            if let Some(path) = picked {
+                let result = import_bundle_file(&path, &default_dest);
+                worker.send(Event::BundleImported(result));
+            }
+        });
+    }
+
+    fn open_dropped_file(&mut self, path: &Path) {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("stepoff"))
+        {
+            let default_dest = self
+                .game
+                .clone()
+                .map(PathBuf::from)
+                .or_else(|| crate::persistence::config_path("mods").ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let result = import_bundle_file(path, &default_dest);
+            self.reload_saved_state();
+            self.report(result);
+        } else {
+            self.screen = Screen::Addons;
+            self.drop_preset(path);
+        }
+    }
+
+    fn export_config_backup(&self) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Backup Stepoff configuration")
+                .add_filter("Stepoff backup", &["json"])
+                .set_file_name("stepoff-backup.json")
+                .save_file();
+            if let Some(path) = picked {
+                let result = crate::bundles::export_config_backup(&path).map(|count| {
+                    format!(
+                        "Backed up {} to {} (passwords omitted)",
+                        kit::count(count, "config file"),
+                        path.display()
+                    )
+                });
+                worker.send(Event::Notice(result));
+            }
+        });
+    }
+
+    fn restore_config_backup_dialog(&self) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Restore Stepoff configuration backup")
+                .add_filter("Stepoff backup", &["json"])
+                .pick_file();
+            if let Some(path) = picked {
+                let result = crate::bundles::restore_config_backup(&path);
+                worker.send(Event::ConfigRestored(result));
+            }
+        });
     }
 
     fn launch_bar(&mut self, ui: &mut Ui) {
@@ -2014,8 +2203,7 @@ impl App {
             && !self.scanning
             && self.dialog.is_none()
         {
-            self.screen = Screen::Addons;
-            self.drop_preset(&path);
+            self.open_dropped_file(&path);
         }
     }
 }
@@ -2103,8 +2291,16 @@ impl App {
             && self.dialog.is_none()
             && let Some(path) = self.pending_open_file.take()
         {
-            self.screen = Screen::Addons;
-            self.drop_preset(&path);
+            self.open_dropped_file(&path);
+        }
+        if self.pending_auto_launch
+            && !self.scanning
+            && !self.welcome
+            && self.dialog.is_none()
+            && self.blocker.is_none()
+        {
+            self.pending_auto_launch = false;
+            self.start_game();
         }
     }
 
@@ -2219,4 +2415,15 @@ fn new_id(prefix: &str) -> String {
         .unwrap_or_default()
         .as_nanos();
     format!("{prefix}-{stamp:x}")
+}
+
+fn import_bundle_file(path: &Path, default_dest: &Path) -> Result<String, String> {
+    let bundle = crate::bundles::read_unit_bundle(path)?;
+    let report = crate::bundles::import_unit_bundle(&bundle, default_dest)?;
+    Ok(format!(
+        "Imported {}: {} added, {} added",
+        bundle.name,
+        kit::count(report.added_repos, "repository"),
+        kit::count(report.added_servers, "server"),
+    ))
 }
