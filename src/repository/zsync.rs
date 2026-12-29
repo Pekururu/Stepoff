@@ -244,8 +244,10 @@ pub(super) fn missing_ranges(control: &ControlFile, found: &[Option<u64>]) -> Ve
 }
 
 pub(super) fn worth_trying(endpoint: &TransferEndpoint, entry: &ManifestEntry) -> bool {
-    endpoint.protocol == TransferProtocol::Https
-        && !entry.compressed
+    matches!(
+        endpoint.protocol,
+        TransferProtocol::Https | TransferProtocol::Http
+    ) && !entry.compressed
         && entry.sha1.is_some()
         && entry.size >= MIN_PARTIAL_SIZE
 }

@@ -20,6 +20,9 @@ pub struct RepositorySnapshot {
     pub published_modsets: Vec<PublishedModset>,
     pub published_servers: Vec<PublishedServer>,
     pub addons: Vec<AddonCatalogEntry>,
+    /// Optional addons advertised by Swifty repositories (selectable individually).
+    #[serde(default)]
+    pub optional_addons: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

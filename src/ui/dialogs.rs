@@ -31,6 +31,8 @@ pub(super) enum Dialog {
     Missing(Missing),
     /// Files a repository no longer has, by repository ID.
     Leftovers(String),
+    /// Pending sync plan breakdown, by repository ID.
+    SyncPlan(String),
     Confirm(Confirm),
     News,
     Import(Import),
@@ -145,6 +147,7 @@ impl App {
                 Dialog::Profile(form) => self.profile_form(ctx, form),
                 Dialog::Missing(missing) => missing_dialog(ctx, missing),
                 Dialog::Leftovers(id) => self.leftovers_dialog(ctx, id),
+                Dialog::SyncPlan(id) => self.sync_plan_dialog(ctx, id),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
                 Dialog::News => self.news_dialog(ctx),
                 Dialog::Import(import) => self.import_dialog(ctx, import),

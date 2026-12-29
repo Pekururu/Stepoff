@@ -15,6 +15,7 @@ pub mod launcher_profiles;
 pub mod look;
 pub mod missions;
 pub mod model;
+pub mod notifications;
 pub mod persistence;
 pub mod preset;
 #[cfg(target_os = "linux")]

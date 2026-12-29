@@ -147,6 +147,7 @@ pub(super) fn make_transfer_endpoint(
 ) -> Result<TransferEndpoint, RepositoryError> {
     let protocol = match endpoint.info.protocol.as_str() {
         "FTP" => TransferProtocol::Ftp,
+        "HTTP" => TransferProtocol::Http,
         "HTTPS" => TransferProtocol::Https,
         "SWIFTY_HTTPS" => TransferProtocol::SwiftyHttps,
         "SWIFTY_HTTP" => TransferProtocol::SwiftyHttp,
@@ -159,7 +160,7 @@ pub(super) fn make_transfer_endpoint(
     let default_port = match protocol {
         TransferProtocol::Ftp => 21,
         TransferProtocol::Https | TransferProtocol::SwiftyHttps => 443,
-        TransferProtocol::SwiftyHttp => 80,
+        TransferProtocol::Http | TransferProtocol::SwiftyHttp => 80,
     };
     Ok(TransferEndpoint {
         protocol,
@@ -169,10 +170,6 @@ pub(super) fn make_transfer_endpoint(
         password: endpoint.password.clone(),
         swifty: endpoint.swifty.clone(),
     })
-}
-
-pub(super) fn https_client() -> Result<reqwest::blocking::Client, RepositoryError> {
-    http_client(true)
 }
 
 pub(super) fn http_client(https_only: bool) -> Result<reqwest::blocking::Client, RepositoryError> {
@@ -209,7 +206,10 @@ pub(super) fn https_resource_url(
     endpoint: &TransferEndpoint,
     remote_path: &str,
 ) -> Result<Url, RepositoryError> {
-    let expected_scheme = if endpoint.protocol == TransferProtocol::SwiftyHttp {
+    let expected_scheme = if matches!(
+        endpoint.protocol,
+        TransferProtocol::Http | TransferProtocol::SwiftyHttp
+    ) {
         "http"
     } else {
         "https"
@@ -330,12 +330,14 @@ pub(super) fn fetch_repository_metadata(
     if let Some(swifty) = &endpoint.swifty {
         return swifty::fetch_swifty_metadata(endpoint, swifty);
     }
-    if endpoint.protocol == TransferProtocol::Https {
-        let client = https_client()?;
-        let manifest_bytes = fetch_https_bytes(&client, endpoint, ".a3s/sync", MAX_MANIFEST_SIZE)?;
-        let events_bytes =
-            fetch_https_bytes(&client, endpoint, ".a3s/events", MAX_AUTOCONFIG_SIZE)?;
-        let info = fetch_https_bytes(&client, endpoint, SERVER_INFO, MAX_AUTOCONFIG_SIZE);
+    if matches!(
+        endpoint.protocol,
+        TransferProtocol::Https | TransferProtocol::Http
+    ) {
+        let client = http_client(endpoint.protocol == TransferProtocol::Https)?;
+        let manifest_bytes = fetch_http_bytes(&client, endpoint, ".a3s/sync", MAX_MANIFEST_SIZE)?;
+        let events_bytes = fetch_http_bytes(&client, endpoint, ".a3s/events", MAX_AUTOCONFIG_SIZE)?;
+        let info = fetch_http_bytes(&client, endpoint, SERVER_INFO, MAX_AUTOCONFIG_SIZE);
         let mut manifest = decode_manifest(&manifest_bytes)?;
         manifest.kept_folders = info.and_then(|bytes| decode_kept_folders(&bytes)).ok();
         return Ok((manifest, decode_events(&events_bytes)?));
@@ -470,6 +472,59 @@ impl Drop for ZsyncPermit<'_> {
     }
 }
 
+/// Shared token-bucket bandwidth cap across concurrent download workers.
+pub(super) struct BandwidthLimiter {
+    max_bytes_per_sec: u64,
+    state: Mutex<(f64, Instant)>,
+}
+
+impl BandwidthLimiter {
+    fn from_kbps(kbps: Option<u32>) -> Option<Self> {
+        let bytes_per_sec = u64::from(kbps.filter(|v| *v > 0)?).saturating_mul(1024);
+        Some(Self {
+            max_bytes_per_sec: bytes_per_sec,
+            state: Mutex::new((bytes_per_sec as f64, Instant::now())),
+        })
+    }
+
+    fn consume(
+        &self,
+        bytes: u64,
+        control: &SyncControl,
+        failed: &AtomicBool,
+    ) -> Result<(), RepositoryError> {
+        if bytes == 0 || self.max_bytes_per_sec == 0 {
+            return Ok(());
+        }
+        let rate = self.max_bytes_per_sec as f64;
+        let burst = rate.max(256.0 * 1024.0);
+        loop {
+            control.checkpoint()?;
+            if failed.load(Ordering::Acquire) {
+                return Err(RepositoryError::Cancelled);
+            }
+            let wait = {
+                let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                let now = Instant::now();
+                let elapsed = now.saturating_duration_since(guard.1).as_secs_f64();
+                guard.0 = (guard.0 + elapsed * rate).min(burst);
+                guard.1 = now;
+                if guard.0 >= bytes as f64 {
+                    guard.0 -= bytes as f64;
+                    None
+                } else {
+                    let deficit = bytes as f64 - guard.0;
+                    Some(Duration::from_secs_f64((deficit / rate).clamp(0.005, 0.05)))
+                }
+            };
+            match wait {
+                None => return Ok(()),
+                Some(delay) => std::thread::sleep(delay),
+            }
+        }
+    }
+}
+
 pub(super) fn stage_downloads<F>(
     endpoint: &TransferEndpoint,
     entries: &[&ManifestEntry],
@@ -481,7 +536,16 @@ pub(super) fn stage_downloads<F>(
 where
     F: Fn(SyncProgress) + Sync,
 {
-    let worker_count = download_worker_count(entries.len());
+    let saved_limits = crate::launcher_options::load().ok();
+    let configured_parallel = saved_limits
+        .as_ref()
+        .and_then(|s| s.max_parallel_downloads)
+        .map(usize::from)
+        .unwrap_or(MAX_PARALLEL_DOWNLOADS)
+        .clamp(1, MAX_PARALLEL_DOWNLOADS);
+    let worker_count = download_worker_count(entries.len()).min(configured_parallel);
+    let limiter =
+        BandwidthLimiter::from_kbps(saved_limits.as_ref().and_then(|s| s.max_download_kbps));
     // Largest first. Half the workers start at the small end, so the many small
     // files pass while the big ones fill the line.
     let queue = Mutex::new(
@@ -495,7 +559,7 @@ where
     let https = match endpoint.protocol {
         TransferProtocol::Ftp => None,
         TransferProtocol::Https | TransferProtocol::SwiftyHttps => Some(http_client(true)?),
-        TransferProtocol::SwiftyHttp => Some(http_client(false)?),
+        TransferProtocol::Http | TransferProtocol::SwiftyHttp => Some(http_client(false)?),
     };
     let completed_files = AtomicUsize::new(0);
     let downloaded_bytes = AtomicU64::new(0);
@@ -564,6 +628,7 @@ where
                     &completed_files,
                     &progress_gate,
                     &zsync_gate,
+                    limiter.as_ref(),
                     on_progress,
                 )
             } else if let Some(ftp) = &mut ftp {
@@ -578,6 +643,7 @@ where
                     &downloaded_bytes,
                     &completed_files,
                     &progress_gate,
+                    limiter.as_ref(),
                     on_progress,
                 )
             } else {
@@ -789,6 +855,7 @@ pub(super) fn download_entry_https<F>(
     completed_files: &AtomicUsize,
     progress_gate: &Mutex<(u64, Instant)>,
     zsync_gate: &ZsyncGate,
+    limiter: Option<&BandwidthLimiter>,
     on_progress: &F,
 ) -> Result<(), RepositoryError>
 where
@@ -825,6 +892,9 @@ where
     // Taken back out of the progress when this attempt fails.
     let counted = std::cell::Cell::new(0);
     let after_write = |count: u64| {
+        if let Some(limiter) = limiter {
+            limiter.consume(count, control, failed)?;
+        }
         downloaded_bytes.fetch_add(count, Ordering::AcqRel);
         counted.set(counted.get() + count);
         emit_download_progress(
@@ -1022,6 +1092,7 @@ pub(super) fn download_entry<F>(
     downloaded_bytes: &AtomicU64,
     completed_files: &AtomicUsize,
     progress_gate: &Mutex<(u64, Instant)>,
+    limiter: Option<&BandwidthLimiter>,
     on_progress: &F,
 ) -> Result<(), RepositoryError>
 where
@@ -1067,6 +1138,9 @@ where
                     }
                 },
                 |count| {
+                    if let Some(limiter) = limiter {
+                        limiter.consume(count as u64, control, failed)?;
+                    }
                     downloaded_bytes.fetch_add(count as u64, Ordering::AcqRel);
                     counted.set(counted.get() + count as u64);
                     emit_download_progress(
@@ -1276,6 +1350,7 @@ mod https_tests {
                 &AtomicUsize::new(0),
                 &Mutex::new((0, Instant::now())),
                 &ZsyncGate::new(),
+                None,
                 &|_| {},
             )
         };
@@ -1612,6 +1687,7 @@ mod ftp_tests {
                 &AtomicU64::new(0),
                 &AtomicUsize::new(0),
                 &Mutex::new((0, Instant::now())),
+                None,
                 &|_| {},
             );
             assert_eq!(result.is_ok(), valid);
@@ -1630,6 +1706,25 @@ mod ftp_tests {
             drop(ftp);
             worker.join().unwrap();
         }
+    }
+
+    #[test]
+    fn bandwidth_limiter_and_http_protocol_urls() {
+        let limiter = BandwidthLimiter::from_kbps(Some(1024)).unwrap();
+        let control = SyncControl::new();
+        let failed = AtomicBool::new(false);
+        limiter.consume(4096, &control, &failed).unwrap();
+
+        let endpoint = TransferEndpoint {
+            protocol: TransferProtocol::Http,
+            host: "mods.example.test/repo".into(),
+            port: 8080,
+            login: String::new(),
+            password: String::new(),
+            swifty: None,
+        };
+        let url = https_resource_url(&endpoint, ".a3s/sync").unwrap();
+        assert_eq!(url.as_str(), "http://mods.example.test:8080/repo/.a3s/sync");
     }
 
     #[test]

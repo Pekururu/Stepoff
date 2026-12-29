@@ -33,6 +33,7 @@ pub(super) struct SettingsForm {
     launch_teamspeak_with_arma: bool,
     include_mp_missions: bool,
     use_keyring: bool,
+    notify_on_sync_complete: bool,
     language: String,
     language_notice: Option<Result<String, String>>,
     look: Look,
@@ -53,6 +54,7 @@ impl App {
             launch_teamspeak_with_arma: settings.launch_teamspeak_with_arma,
             include_mp_missions: settings.include_mp_missions,
             use_keyring: settings.use_keyring,
+            notify_on_sync_complete: settings.notify_on_sync_complete,
             language: settings.language.clone(),
             language_notice: None,
             look: self.look,
@@ -72,7 +74,7 @@ impl App {
         let mut ts3_action: Option<bool> = None;
         let mut open_languages_dir = false;
 
-        let closed = kit::modal(ctx, "settings", vec2(640.0, 596.0), |ui, area| {
+        let closed = kit::modal(ctx, "settings", vec2(640.0, 648.0), |ui, area| {
             let y = title_row(ui, area, "Settings");
             let mut x = area.left() + 24.0;
             for (tab, label, width) in SettingsTab::ALL {
@@ -162,6 +164,7 @@ impl App {
             || form.launch_teamspeak_with_arma != current.launch_teamspeak_with_arma
             || form.include_mp_missions != current.include_mp_missions
             || form.use_keyring != current.use_keyring
+            || form.notify_on_sync_complete != current.notify_on_sync_complete
             || form.language != current.language;
         if general_changed {
             let mp_changed = form.include_mp_missions != current.include_mp_missions;
@@ -172,6 +175,7 @@ impl App {
             settings.launch_teamspeak_with_arma = form.launch_teamspeak_with_arma;
             settings.include_mp_missions = form.include_mp_missions;
             settings.use_keyring = form.use_keyring;
+            settings.notify_on_sync_complete = form.notify_on_sync_complete;
             settings.language = form.language.clone();
             crate::i18n::set_language(&settings.language);
             self.save_settings(settings);
@@ -229,12 +233,18 @@ fn general_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
             |f| f.use_keyring,
             |f| &mut f.use_keyring,
         ),
+        (
+            "Notify when repo sync finishes",
+            "Send a desktop notification when a background repository download completes.",
+            |f| f.notify_on_sync_complete,
+            |f| &mut f.notify_on_sync_complete,
+        ),
     ];
 
     let left = area.left() + 24.0;
     let width = area.width() - 48.0;
     for (index, &(label, description, read, write)) in ITEMS.iter().enumerate() {
-        let row = rect(left, top + index as f32 * 58.0, width, 52.0);
+        let row = rect(left, top + index as f32 * 56.0, width, 50.0);
         kit::fill(ui, row, kit::colors().input);
         let value = read(form);
         if kit::checkbox(

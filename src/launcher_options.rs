@@ -56,6 +56,14 @@ pub struct LauncherSettings {
     pub include_mp_missions: bool,
     /// Store server and repository passwords in the OS keyring when available.
     pub use_keyring: bool,
+    /// Send a desktop notification when a repository sync finishes.
+    pub notify_on_sync_complete: bool,
+    /// Optional repository download speed cap in KB/s (`None` or `0` = unlimited).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_download_kbps: Option<u32>,
+    /// Optional maximum concurrent repository downloads (`1..=16`, `None` = 16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_downloads: Option<u8>,
     /// Display language code (e.g. `"en"`, `"nl"`, `"de"`, or a custom TOML file stem).
     pub language: String,
     pub player_profiles: Vec<String>,
@@ -106,6 +114,9 @@ impl Default for LauncherSettings {
             launch_teamspeak_with_arma: false,
             include_mp_missions: true,
             use_keyring: true,
+            notify_on_sync_complete: true,
+            max_download_kbps: None,
+            max_parallel_downloads: None,
             language: "en".into(),
             player_profiles: Vec::new(),
             servers: Vec::new(),
@@ -145,6 +156,9 @@ impl LauncherSettings {
             launch_teamspeak_with_arma: own.launch_teamspeak_with_arma,
             include_mp_missions: own.include_mp_missions,
             use_keyring: own.use_keyring,
+            notify_on_sync_complete: own.notify_on_sync_complete,
+            max_download_kbps: own.max_download_kbps,
+            max_parallel_downloads: own.max_parallel_downloads,
             language: own.language,
             player_profiles: own.player_profiles,
             servers: own.servers,
@@ -411,6 +425,12 @@ fn validate(settings: &LauncherSettings) -> Result<(), String> {
     }
     if settings.max_vram.is_some_and(|value| value < 128) {
         return Err("Maximum video memory must be at least 128 MB".into());
+    }
+    if settings
+        .max_parallel_downloads
+        .is_some_and(|value| !(1..=16).contains(&value))
+    {
+        return Err("Parallel downloads must be between 1 and 16".into());
     }
     if settings.malloc.as_ref().is_some_and(|value| {
         value.is_empty()

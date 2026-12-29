@@ -15,6 +15,9 @@ pub struct SavedRepository {
     /// Published modset to sync. `None` syncs every addon in the repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modset: Option<String>,
+    /// Swifty optional addons toggled on for syncing when `modset` is `None`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swifty_optionals: Vec<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -69,6 +72,7 @@ pub fn add(name: String, url: String, destination: String) -> Result<Vec<SavedRe
         autoconfig_url: url,
         destination: destination.to_string_lossy().into_owned(),
         modset: None,
+        swifty_optionals: Vec::new(),
     });
     save(&config)?;
     Ok(config.repositories)
@@ -97,6 +101,22 @@ pub fn set_modset(id: &str, modset: Option<String>) -> Result<Vec<SavedRepositor
         .find(|item| item.id == id)
         .ok_or_else(|| "repository was not found".to_owned())?
         .modset = modset;
+    save(&config)?;
+    Ok(config.repositories)
+}
+
+pub fn set_swifty_optionals(
+    id: &str,
+    optionals: Vec<String>,
+) -> Result<Vec<SavedRepository>, String> {
+    let _config_lock = crate::persistence::lock(&config_path()?)?;
+    let mut config = load()?;
+    config
+        .repositories
+        .iter_mut()
+        .find(|item| item.id == id)
+        .ok_or_else(|| "repository was not found".to_owned())?
+        .swifty_optionals = optionals;
     save(&config)?;
     Ok(config.repositories)
 }
