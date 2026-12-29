@@ -142,6 +142,18 @@ impl Directory {
         Ok((parent, entry))
     }
 
+    pub(crate) fn read_child(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        let name = Self::validate(Component::Normal(name))?;
+        let entry = self.path.join(name);
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(OPEN_REPARSE_POINT)
+            .open(&entry)
+            .map_err(|error| explain(error, &entry))?;
+        Self::validate_file(&file)?;
+        Ok(file)
+    }
+
     pub(crate) fn read(&self, path: &Path) -> io::Result<File> {
         let (_parent, entry) = self.entry(path, false)?;
         let file = OpenOptions::new()
@@ -204,9 +216,21 @@ impl Directory {
         fs::rename(from, &to).map_err(|error| explain(error, &to))
     }
 
+    pub(crate) fn rename_unsynced(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename(from, to)
+    }
+
     pub(crate) fn remove(&self, path: &Path) -> io::Result<()> {
         let (_parent, entry) = self.entry(path, false)?;
         fs::remove_file(&entry).map_err(|error| explain(error, &entry))
+    }
+
+    pub(crate) fn remove_unsynced(&self, path: &Path) -> io::Result<()> {
+        self.remove(path)
+    }
+
+    pub(crate) fn sync_directory(&self, _path: &Path) -> io::Result<()> {
+        Ok(())
     }
 
     pub(crate) fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {

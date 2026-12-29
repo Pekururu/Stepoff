@@ -1,7 +1,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -637,6 +637,100 @@ pub fn addon_version(mod_root: &Path) -> Option<String> {
     (!version.is_empty()).then_some(version)
 }
 
+const MAX_MEASURE_ENTRIES: usize = 10_000;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct FolderStamp {
+    root_mtime: (i64, u32),
+    addons_mtime: Option<(i64, u32)>,
+    mod_cpp_mtime: Option<(i64, u32)>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct FolderMeasure {
+    pub size: u64,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct CachedMeasure {
+    stamp: FolderStamp,
+    measure: FolderMeasure,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct MeasureCache {
+    #[serde(default)]
+    entries: HashMap<String, CachedMeasure>,
+    #[serde(skip)]
+    dirty: bool,
+}
+
+pub fn folder_stamp(path: &Path) -> Option<FolderStamp> {
+    let mtime = |target: &Path| {
+        fs::metadata(target)
+            .ok()
+            .and_then(|meta| crate::check_cache::modified_at(&meta))
+    };
+    let root_mtime = mtime(path)?;
+    let addons_mtime = mtime(&path.join("addons")).or_else(|| mtime(&path.join("Addons")));
+    let mod_cpp_mtime = mtime(&path.join("mod.cpp")).or_else(|| mtime(&path.join("Mod.cpp")));
+    Some(FolderStamp {
+        root_mtime,
+        addons_mtime,
+        mod_cpp_mtime,
+    })
+}
+
+impl MeasureCache {
+    pub fn load() -> Self {
+        let Ok(path) = crate::persistence::config_path("measure-cache.json") else {
+            return Self::default();
+        };
+        fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn lookup(&self, path: &str, stamp: Option<&FolderStamp>) -> Option<FolderMeasure> {
+        let stamp = stamp?;
+        let cached = self.entries.get(path)?;
+        (&cached.stamp == stamp).then(|| cached.measure.clone())
+    }
+
+    pub fn remember(&mut self, path: &str, stamp: Option<FolderStamp>, measure: FolderMeasure) {
+        let Some(stamp) = stamp else {
+            return;
+        };
+        if self.entries.len() >= MAX_MEASURE_ENTRIES && !self.entries.contains_key(path) {
+            return;
+        }
+        let changed = self
+            .entries
+            .get(path)
+            .is_none_or(|old| old.stamp != stamp || old.measure != measure);
+        if changed {
+            self.entries
+                .insert(path.to_owned(), CachedMeasure { stamp, measure });
+            self.dirty = true;
+        }
+    }
+
+    pub fn save(&self) {
+        if !self.dirty {
+            return;
+        }
+        let Ok(path) = crate::persistence::config_path("measure-cache.json") else {
+            return;
+        };
+        let Ok(encoded) = serde_json::to_vec(self) else {
+            return;
+        };
+        let _ = crate::persistence::atomic_write(&path, &encoded);
+    }
+}
+
 fn remove_legacy_automatic_sources(sources: &mut Vec<StoredSource>) -> bool {
     let before = sources.len();
     // Versions prior to the explicit-source model created these two IDs.
@@ -889,5 +983,33 @@ mod tests {
             addon_identity(SourceKind::Workshop, Some(424_190_840), Path::new("/one")),
             addon_identity(SourceKind::Workshop, Some(424_190_840), Path::new("/two"))
         );
+    }
+
+    #[test]
+    fn measure_cache_reuses_unchanged_folders_and_invalidates_on_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let mod_dir = temp.path().join("@CacheTest");
+        fs::create_dir_all(mod_dir.join("addons")).unwrap();
+        fs::write(mod_dir.join("addons/a.pbo"), b"12345").unwrap();
+        fs::write(mod_dir.join("mod.cpp"), r#"version = "1.2.3";"#).unwrap();
+
+        let key = mod_dir.to_string_lossy().into_owned();
+        let stamp = folder_stamp(&mod_dir);
+        assert!(stamp.is_some());
+
+        let measure = FolderMeasure {
+            size: folder_size(&mod_dir),
+            version: addon_version(&mod_dir),
+        };
+        assert_eq!(measure.version.as_deref(), Some("1.2.3"));
+        assert!(measure.size >= 5);
+
+        let mut cache = MeasureCache::default();
+        cache.remember(&key, stamp.clone(), measure.clone());
+        assert_eq!(cache.lookup(&key, stamp.as_ref()), Some(measure));
+
+        let mut stale = stamp.unwrap();
+        stale.root_mtime.0 += 1;
+        assert_eq!(cache.lookup(&key, Some(&stale)), None);
     }
 }

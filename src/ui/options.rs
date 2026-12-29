@@ -106,7 +106,7 @@ impl App {
             .show(ui, kit::inset_right(header, 16.0, 30.0, 28.0))
             .clicked()
         {
-            self.scan();
+            self.scan_fresh();
         }
 
         let columns = rect(pane.left(), pane.top() + 48.0, pane.width(), 30.0);

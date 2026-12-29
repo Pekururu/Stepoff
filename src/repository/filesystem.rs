@@ -48,8 +48,7 @@ impl Directory {
         for name in Self::components(path)? {
             if create {
                 match mkdirat(&current.0, name, Mode::from_bits_truncate(0o700)) {
-                    Ok(()) => current.0.sync_all()?,
-                    Err(rustix::io::Errno::EXIST) => {}
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -64,6 +63,20 @@ impl Directory {
             );
         }
         Ok(current)
+    }
+
+    pub(crate) fn read_child(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        let file: File = openat(
+            &self.0,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("repository entry is not a regular file"));
+        }
+        Ok(file)
     }
 
     fn parent(&self, path: &Path, create: bool) -> io::Result<(Self, std::ffi::OsString)> {
@@ -129,10 +142,33 @@ impl Directory {
         source.0.sync_all()
     }
 
+    /// Renames without per-file directory `fsync`; callers batch-sync affected
+    /// directories once at the end of an install pass.
+    pub(crate) fn rename_unsynced(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (source, source_name) = self.parent(from, false)?;
+        let (target, target_name) = self.parent(to, true)?;
+        renameat(&source.0, source_name, &target.0, target_name)?;
+        Ok(())
+    }
+
     pub(crate) fn remove(&self, path: &Path) -> io::Result<()> {
         let (parent, name) = self.parent(path, false)?;
         unlinkat(&parent.0, name, AtFlags::empty())?;
         parent.0.sync_all()
+    }
+
+    pub(crate) fn remove_unsynced(&self, path: &Path) -> io::Result<()> {
+        let (parent, name) = self.parent(path, false)?;
+        unlinkat(&parent.0, name, AtFlags::empty())?;
+        Ok(())
+    }
+
+    pub(crate) fn sync_directory(&self, path: &Path) -> io::Result<()> {
+        if path.as_os_str().is_empty() {
+            return self.0.sync_all();
+        }
+        let dir = self.directory(path, false)?;
+        dir.0.sync_all()
     }
 
     pub(crate) fn write_atomic(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {

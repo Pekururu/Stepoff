@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 pub mod addon_groups;
 pub mod arma3sync;
 mod check_cache;
@@ -28,3 +30,16 @@ pub mod updates;
 #[cfg(target_os = "linux")]
 pub mod voice;
 pub mod voice_plugins;
+
+/// Shared lightweight Tokio runtime reused by repository and setup tasks so
+/// each operation does not spawn and tear down a full OS thread pool.
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("failed to initialize shared tokio runtime")
+    });
+    &RUNTIME
+}

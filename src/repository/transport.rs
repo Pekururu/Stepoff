@@ -300,6 +300,64 @@ pub(super) fn connect_ftp(endpoint: &TransferEndpoint) -> Result<FtpStream, Repo
     Ok(ftp)
 }
 
+/// Caps concurrent local `zsync` block-matching scans so 16 download workers do
+/// not hold 16 multi-megabyte scan buffers and thrash the drive at once.
+const MAX_PARALLEL_ZSYNC: usize = 3;
+
+pub(super) struct ZsyncGate {
+    active: Mutex<usize>,
+    signal: Condvar,
+}
+
+impl ZsyncGate {
+    fn new() -> Self {
+        Self {
+            active: Mutex::new(0),
+            signal: Condvar::new(),
+        }
+    }
+
+    fn acquire<'a>(
+        &'a self,
+        control: &SyncControl,
+        failed: &AtomicBool,
+    ) -> Result<ZsyncPermit<'a>, RepositoryError> {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        while *guard >= MAX_PARALLEL_ZSYNC {
+            control.checkpoint()?;
+            if failed.load(Ordering::Acquire) {
+                return Err(RepositoryError::Cancelled);
+            }
+            let (next, _) = self
+                .signal
+                .wait_timeout(guard, Duration::from_millis(50))
+                .unwrap_or_else(|error| error.into_inner());
+            guard = next;
+        }
+        *guard += 1;
+        Ok(ZsyncPermit { gate: self })
+    }
+}
+
+struct ZsyncPermit<'a> {
+    gate: &'a ZsyncGate,
+}
+
+impl Drop for ZsyncPermit<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .gate
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *guard = guard.saturating_sub(1);
+        self.gate.signal.notify_one();
+    }
+}
+
 pub(super) fn stage_downloads<F>(
     endpoint: &TransferEndpoint,
     entries: &[&ManifestEntry],
@@ -332,6 +390,7 @@ where
     let failed = AtomicBool::new(false);
     let failure = Mutex::new(None::<RepositoryError>);
     let progress_gate = Mutex::new((0_u64, Instant::now()));
+    let zsync_gate = ZsyncGate::new();
 
     on_progress(SyncProgress {
         phase: SyncPhase::Downloading,
@@ -391,6 +450,7 @@ where
                     &reused_bytes,
                     &completed_files,
                     &progress_gate,
+                    &zsync_gate,
                     on_progress,
                 )
             } else if let Some(ftp) = &mut ftp {
@@ -508,8 +568,8 @@ impl HashedFile {
     }
 
     /// `stream_exact` has already checked the size.
-    fn finish(self, entry: &ManifestEntry) -> Result<(), RepositoryError> {
-        self.file.sync_all().map_err(local_error)?;
+    fn finish(mut self, entry: &ManifestEntry) -> Result<(), RepositoryError> {
+        self.file.flush().map_err(local_error)?;
         let matches = match &entry.sha1 {
             Some(expected) => {
                 format!("{:x}", self.digest.finalize()).eq_ignore_ascii_case(expected)
@@ -591,6 +651,7 @@ pub(super) fn download_entry_https<F>(
     reused_bytes: &AtomicU64,
     completed_files: &AtomicUsize,
     progress_gate: &Mutex<(u64, Instant)>,
+    zsync_gate: &ZsyncGate,
     on_progress: &F,
 ) -> Result<(), RepositoryError>
 where
@@ -598,7 +659,7 @@ where
 {
     let ready = staging_path(entry);
     let target = ready.with_extension("part");
-    let remove_target = || match staging_root.remove(&target) {
+    let remove_target = || match staging_root.remove_unsynced(&target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(local_error(error)),
@@ -642,6 +703,7 @@ where
     };
 
     if zsync::worth_trying(endpoint, entry) {
+        let _permit = zsync_gate.acquire(control, failed)?;
         let mut credit = zsync::Credit::default();
         let built = zsync::build_partial(
             client,
@@ -751,7 +813,9 @@ fn finish_download<F>(
 where
     F: Fn(SyncProgress) + Sync,
 {
-    staging_root.rename(target, ready).map_err(local_error)?;
+    staging_root
+        .rename_unsynced(target, ready)
+        .map_err(local_error)?;
     completed_files.fetch_add(1, Ordering::AcqRel);
     emit_download_progress(
         downloaded_bytes,
@@ -784,7 +848,7 @@ where
 {
     let ready = staging_path(entry);
     let target = ready.with_extension("part");
-    match staging_root.remove(&target) {
+    match staging_root.remove_unsynced(&target) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(local_error(error)),
@@ -1029,6 +1093,7 @@ mod https_tests {
                 &AtomicU64::new(0),
                 &AtomicUsize::new(0),
                 &Mutex::new((0, Instant::now())),
+                &ZsyncGate::new(),
                 &|_| {},
             )
         };

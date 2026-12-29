@@ -577,7 +577,7 @@ impl App {
                 self.report(
                     result.map(|count| format!("{} deleted", kit::count(count, "leftover file"))),
                 );
-                self.scan();
+                self.scan_fresh();
                 self.enqueue(id, Task::Check { full: false });
             }
             Event::Synced(id, result) => {
@@ -605,7 +605,7 @@ impl App {
                 }
                 // Files may have changed even when the sync stopped halfway,
                 // so the old plan no longer describes the folder.
-                self.scan();
+                self.scan_fresh();
                 let failure = self
                     .repositories
                     .details
@@ -1366,25 +1366,28 @@ fn describe(progress: &Progress, task: Task) -> (String, String, Option<f32>, St
     }
 }
 
-/// Resolves the chosen content against the server, then compares local files.
+/// Resolves the chosen content against the server and compares local files
+/// from a single metadata fetch.
 fn check(
     saved: &SavedRepository,
     full: bool,
     control: Arc<SyncControl>,
     send: impl Fn(Event) + Clone + Send + 'static,
 ) -> Result<SyncPlan, String> {
-    let snapshot = block_on(repository::inspect(&saved.autoconfig_url))?;
-    let addons = content(&snapshot, saved.modset.as_deref())?;
-    send(Event::Inspected(saved.id.clone(), Ok(Box::new(snapshot))));
     let id = saved.id.clone();
-    block_on(repository::plan_sync(
+    let modset = saved.modset.clone();
+    let progress_send = send.clone();
+    let progress_id = id.clone();
+    let (snapshot, plan) = block_on(repository::inspect_and_plan(
         &saved.autoconfig_url,
-        addons,
         PathBuf::from(&saved.destination),
         full,
         control,
-        move |progress| send(Event::Checking(id.clone(), progress)),
-    ))
+        move |snapshot| content(snapshot, modset.as_deref()),
+        move |progress| progress_send(Event::Checking(progress_id.clone(), progress)),
+    ))?;
+    send(Event::Inspected(id, Ok(Box::new(snapshot))));
+    Ok(plan)
 }
 
 /// Addon folders to sync. DLC entries in a modset are not repository files.
@@ -1414,8 +1417,7 @@ fn content(snapshot: &RepositorySnapshot, modset: Option<&str>) -> Result<Vec<St
 fn block_on<T>(
     task: impl Future<Output = Result<T, repository::RepositoryError>>,
 ) -> Result<T, String> {
-    tokio::runtime::Runtime::new()
-        .map_err(|error| error.to_string())?
+    crate::runtime()
         .block_on(task)
         .map_err(|error| error.to_string())
 }
