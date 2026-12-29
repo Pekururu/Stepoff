@@ -17,15 +17,81 @@ pub(super) async fn download_autoconfig(
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|error| RepositoryError::Download(error.to_string()))?;
-    let mut response = client
-        .get(parsed)
+
+    let direct = fetch_async_bytes(&client, &parsed, MAX_AUTOCONFIG_SIZE).await;
+    if let Ok(bytes) = &direct {
+        if swifty::looks_like_json(bytes) {
+            return swifty::decode_repo_json(bytes, &parsed, source_url);
+        }
+        if let Ok(endpoint) = decode_autoconfig(bytes, source_url) {
+            return Ok(endpoint);
+        }
+    }
+
+    // If the user gave a base URL (e.g. `https://mods.unit.org` or
+    // `https://mods.unit.org/swifty/`), probe `repo.json` (Swifty) first, then
+    // `.a3s/autoconfig` (Arma3Sync).
+    let lower_path = parsed.path().to_ascii_lowercase();
+    if !lower_path.ends_with("/repo.json") {
+        let mut swifty_url = swifty::repo_base_url(&parsed);
+        {
+            let mut segments = swifty_url.path_segments_mut().map_err(|_| {
+                RepositoryError::InvalidUrl("repository URL cannot contain paths".into())
+            })?;
+            segments.pop_if_empty();
+            segments.push("repo.json");
+        }
+        if let Ok(bytes) = fetch_async_bytes(&client, &swifty_url, MAX_AUTOCONFIG_SIZE).await
+            && swifty::looks_like_json(&bytes)
+        {
+            return swifty::decode_repo_json(&bytes, &swifty_url, source_url);
+        }
+    }
+    if !lower_path.ends_with("/autoconfig") && !lower_path.ends_with("/repo.json") {
+        let mut a3s_url = parsed.clone();
+        a3s_url.set_query(None);
+        a3s_url.set_fragment(None);
+        if let Ok(mut segments) = a3s_url.path_segments_mut() {
+            segments.pop_if_empty();
+            segments.push(".a3s");
+            segments.push("autoconfig");
+        }
+        if let Ok(bytes) = fetch_async_bytes(&client, &a3s_url, MAX_AUTOCONFIG_SIZE).await
+            && let Ok(endpoint) = decode_autoconfig(&bytes, source_url)
+        {
+            return Ok(endpoint);
+        }
+    }
+
+    match direct {
+        Ok(bytes) => decode_autoconfig(&bytes, source_url),
+        Err(error) => Err(error),
+    }
+}
+
+async fn fetch_async_bytes(
+    client: &reqwest::Client,
+    url: &Url,
+    limit: usize,
+) -> Result<Vec<u8>, RepositoryError> {
+    let mut request = client.get(url.clone());
+    if !url.username().is_empty() {
+        let user = percent_encoding::percent_decode_str(url.username())
+            .decode_utf8()
+            .map_err(|error| RepositoryError::InvalidUrl(error.to_string()))?;
+        let pass = percent_encoding::percent_decode_str(url.password().unwrap_or_default())
+            .decode_utf8()
+            .map_err(|error| RepositoryError::InvalidUrl(error.to_string()))?;
+        request = request.basic_auth(user.as_ref(), Some(pass.as_ref()));
+    }
+    let mut response = request
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| RepositoryError::Download(error.to_string()))?;
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_AUTOCONFIG_SIZE as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return Err(RepositoryError::TooLarge);
     }
@@ -35,13 +101,12 @@ pub(super) async fn download_autoconfig(
         .await
         .map_err(|error| RepositoryError::Download(error.to_string()))?
     {
-        if chunk.len() > MAX_AUTOCONFIG_SIZE.saturating_sub(bytes.len()) {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
             return Err(RepositoryError::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }
-
-    decode_autoconfig(&bytes, source_url)
+    Ok(bytes)
 }
 
 /// `ftp://login:password@host:port/folder` names the repository itself: there
@@ -73,6 +138,7 @@ pub(super) fn ftp_endpoint(url: &Url) -> Result<RepositoryEndpoint, RepositoryEr
         servers: Vec::new(),
         password: plain(url.password().unwrap_or_default())?,
         login,
+        swifty: None,
     })
 }
 
@@ -82,6 +148,8 @@ pub(super) fn make_transfer_endpoint(
     let protocol = match endpoint.info.protocol.as_str() {
         "FTP" => TransferProtocol::Ftp,
         "HTTPS" => TransferProtocol::Https,
+        "SWIFTY_HTTPS" => TransferProtocol::SwiftyHttps,
+        "SWIFTY_HTTP" => TransferProtocol::SwiftyHttp,
         protocol => {
             return Err(RepositoryError::Unsupported(format!(
                 "transfer protocol {protocol} is not implemented yet"
@@ -90,7 +158,8 @@ pub(super) fn make_transfer_endpoint(
     };
     let default_port = match protocol {
         TransferProtocol::Ftp => 21,
-        TransferProtocol::Https => 443,
+        TransferProtocol::Https | TransferProtocol::SwiftyHttps => 443,
+        TransferProtocol::SwiftyHttp => 80,
     };
     Ok(TransferEndpoint {
         protocol,
@@ -98,48 +167,67 @@ pub(super) fn make_transfer_endpoint(
         port: endpoint.info.port.unwrap_or(default_port),
         login: endpoint.login.clone(),
         password: endpoint.password.clone(),
+        swifty: endpoint.swifty.clone(),
     })
 }
 
 pub(super) fn https_client() -> Result<reqwest::blocking::Client, RepositoryError> {
-    https_client_builder()
+    http_client(true)
+}
+
+pub(super) fn http_client(https_only: bool) -> Result<reqwest::blocking::Client, RepositoryError> {
+    http_client_builder(https_only)
         .build()
         .map_err(|error| RepositoryError::Transfer(error.to_string()))
 }
 
-fn https_client_builder() -> reqwest::blocking::ClientBuilder {
+fn http_client_builder(https_only: bool) -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder()
         .connect_timeout(HTTPS_CONNECT_TIMEOUT)
         // For blocking responses this is applied to each network read, so a
         // healthy large download can run for hours while a stalled one stops.
         .timeout(HTTPS_READ_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.url().scheme() != "https" {
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if https_only && attempt.url().scheme() != "https" {
                 attempt.error("HTTPS repository redirected to an insecure URL")
+            } else if attempt.url().scheme() != "https" && attempt.url().scheme() != "http" {
+                attempt.error("repository redirected to an unsupported URL scheme")
             } else if attempt.previous().len() >= 10 {
-                attempt.error("too many HTTPS repository redirects")
+                attempt.error("too many repository redirects")
             } else {
                 attempt.follow()
             }
         }))
 }
 
+#[cfg(test)]
+fn https_client_builder() -> reqwest::blocking::ClientBuilder {
+    http_client_builder(true)
+}
+
 pub(super) fn https_resource_url(
     endpoint: &TransferEndpoint,
     remote_path: &str,
 ) -> Result<Url, RepositoryError> {
+    let expected_scheme = if endpoint.protocol == TransferProtocol::SwiftyHttp {
+        "http"
+    } else {
+        "https"
+    };
+    let default_port = if expected_scheme == "http" { 80 } else { 443 };
     let host = endpoint.host.trim();
     let base = if host.contains("://") {
         host.to_owned()
     } else {
-        format!("https://{host}")
+        format!("{expected_scheme}://{host}")
     };
     let mut url = Url::parse(&base)
-        .map_err(|error| RepositoryError::Transfer(format!("invalid HTTPS host: {error}")))?;
-    if url.scheme() != "https" || url.cannot_be_a_base() {
-        return Err(RepositoryError::Transfer(
-            "HTTPS repository host is not a valid HTTPS URL".into(),
-        ));
+        .map_err(|error| RepositoryError::Transfer(format!("invalid repository host: {error}")))?;
+    if url.scheme() != expected_scheme || url.cannot_be_a_base() {
+        return Err(RepositoryError::Transfer(format!(
+            "repository host is not a valid {} URL",
+            expected_scheme.to_ascii_uppercase()
+        )));
     }
     if !url.username().is_empty()
         || url.password().is_some()
@@ -147,18 +235,18 @@ pub(super) fn https_resource_url(
         || url.fragment().is_some()
     {
         return Err(RepositoryError::Transfer(
-            "HTTPS repository host contains unsupported URL parts".into(),
+            "repository host contains unsupported URL parts".into(),
         ));
     }
     let port = u16::try_from(endpoint.port)
-        .map_err(|_| RepositoryError::Transfer("invalid HTTPS port".into()))?;
-    if port != 443 {
+        .map_err(|_| RepositoryError::Transfer("invalid repository port".into()))?;
+    if port != default_port {
         url.set_port(Some(port))
-            .map_err(|_| RepositoryError::Transfer("invalid HTTPS port".into()))?;
+            .map_err(|_| RepositoryError::Transfer("invalid repository port".into()))?;
     }
     {
         let mut segments = url.path_segments_mut().map_err(|_| {
-            RepositoryError::Transfer("HTTPS repository host cannot contain paths".into())
+            RepositoryError::Transfer("repository host cannot contain paths".into())
         })?;
         segments.pop_if_empty();
         segments.extend(remote_path.split('/').filter(|segment| !segment.is_empty()));
@@ -166,15 +254,19 @@ pub(super) fn https_resource_url(
     Ok(url)
 }
 
-pub(super) fn https_request(
+pub(super) fn http_request(
     client: &reqwest::blocking::Client,
     endpoint: &TransferEndpoint,
     remote_path: &str,
+    range: Option<&str>,
 ) -> Result<reqwest::blocking::Response, RepositoryError> {
     let url = https_resource_url(endpoint, remote_path)?;
     let mut request = client
         .get(url)
         .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if let Some(range) = range {
+        request = request.header(reqwest::header::RANGE, range);
+    }
     if !endpoint.login.is_empty() {
         request = request.basic_auth(&endpoint.login, Some(&endpoint.password));
     }
@@ -189,13 +281,21 @@ pub(super) fn https_request(
         })
 }
 
-pub(super) fn fetch_https_bytes(
+pub(super) fn https_request(
+    client: &reqwest::blocking::Client,
+    endpoint: &TransferEndpoint,
+    remote_path: &str,
+) -> Result<reqwest::blocking::Response, RepositoryError> {
+    http_request(client, endpoint, remote_path, None)
+}
+
+pub(super) fn fetch_http_bytes(
     client: &reqwest::blocking::Client,
     endpoint: &TransferEndpoint,
     remote_path: &str,
     max_size: usize,
 ) -> Result<Vec<u8>, RepositoryError> {
-    let response = https_request(client, endpoint, remote_path)?;
+    let response = http_request(client, endpoint, remote_path, None)?;
     if response
         .content_length()
         .is_some_and(|size| size > max_size as u64)
@@ -213,11 +313,23 @@ pub(super) fn fetch_https_bytes(
     Ok(bytes)
 }
 
+pub(super) fn fetch_https_bytes(
+    client: &reqwest::blocking::Client,
+    endpoint: &TransferEndpoint,
+    remote_path: &str,
+    max_size: usize,
+) -> Result<Vec<u8>, RepositoryError> {
+    fetch_http_bytes(client, endpoint, remote_path, max_size)
+}
+
 const SERVER_INFO: &str = ".a3s/serverinfo";
 
 pub(super) fn fetch_repository_metadata(
     endpoint: &TransferEndpoint,
 ) -> Result<(SyncManifest, Vec<PublishedModset>), RepositoryError> {
+    if let Some(swifty) = &endpoint.swifty {
+        return swifty::fetch_swifty_metadata(endpoint, swifty);
+    }
     if endpoint.protocol == TransferProtocol::Https {
         let client = https_client()?;
         let manifest_bytes = fetch_https_bytes(&client, endpoint, ".a3s/sync", MAX_MANIFEST_SIZE)?;
@@ -382,7 +494,8 @@ where
     let connected = AtomicUsize::new(0);
     let https = match endpoint.protocol {
         TransferProtocol::Ftp => None,
-        TransferProtocol::Https => Some(https_client()?),
+        TransferProtocol::Https | TransferProtocol::SwiftyHttps => Some(http_client(true)?),
+        TransferProtocol::SwiftyHttp => Some(http_client(false)?),
     };
     let completed_files = AtomicUsize::new(0);
     let downloaded_bytes = AtomicU64::new(0);
@@ -553,28 +666,49 @@ fn wait_to_retry(
     Ok(())
 }
 
+enum FileDigest {
+    Sha1(Sha1),
+    Swifty(swifty::SwiftyPartHasher),
+}
+
 /// Hashes a file while it is written, so it need not be read back.
 struct HashedFile {
     file: std::fs::File,
-    digest: Sha1,
+    digest: FileDigest,
 }
 
 impl HashedFile {
-    fn create(root: &Directory, path: &Path) -> Result<Self, RepositoryError> {
+    fn create(
+        root: &Directory,
+        path: &Path,
+        entry: &ManifestEntry,
+    ) -> Result<Self, RepositoryError> {
+        let digest = if entry.swifty_checksum.is_some() {
+            FileDigest::Swifty(swifty::SwiftyPartHasher::new(&entry.swifty_parts))
+        } else {
+            FileDigest::Sha1(Sha1::new())
+        };
         Ok(Self {
             file: root.create(path).map_err(local_error)?,
-            digest: Sha1::new(),
+            digest,
         })
     }
 
     /// `stream_exact` has already checked the size.
     fn finish(mut self, entry: &ManifestEntry) -> Result<(), RepositoryError> {
         self.file.flush().map_err(local_error)?;
-        let matches = match &entry.sha1 {
-            Some(expected) => {
-                format!("{:x}", self.digest.finalize()).eq_ignore_ascii_case(expected)
-            }
-            None => entry.size == 0,
+        let matches = match self.digest {
+            FileDigest::Swifty(hasher) => match &entry.swifty_checksum {
+                Some(expected) => {
+                    let (hex, parts_ok) = hasher.finish();
+                    parts_ok && hex.eq_ignore_ascii_case(expected)
+                }
+                None => entry.size == 0,
+            },
+            FileDigest::Sha1(digest) => match &entry.sha1 {
+                Some(expected) => format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected),
+                None => entry.size == 0,
+            },
         };
         if matches {
             Ok(())
@@ -589,7 +723,10 @@ impl HashedFile {
 impl Write for HashedFile {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let count = self.file.write(bytes)?;
-        self.digest.update(&bytes[..count]);
+        match &mut self.digest {
+            FileDigest::Sha1(digest) => digest.update(&bytes[..count]),
+            FileDigest::Swifty(hasher) => hasher.update(&bytes[..count]),
+        }
         Ok(count)
     }
 
@@ -702,6 +839,50 @@ where
         )
     };
 
+    if swifty::worth_trying_delta(endpoint, entry) {
+        let _permit = zsync_gate.acquire(control, failed)?;
+        let mut credit = swifty::DeltaCredit::default();
+        let built = swifty::build_partial(
+            client,
+            endpoint,
+            entry,
+            staging_root,
+            &target,
+            control,
+            &mut before_read.clone(),
+            &mut credit,
+            &mut after_write.clone(),
+        )
+        .and_then(|built| {
+            if built {
+                verify_entry(staging_root, &target, entry, control)?;
+            }
+            Ok(built)
+        });
+        match built {
+            Ok(true) => {
+                reused_bytes.fetch_add(credit.reused, Ordering::AcqRel);
+                return finish_download(
+                    staging_root,
+                    &target,
+                    &ready,
+                    downloaded_bytes,
+                    completed_files,
+                    total_bytes,
+                    total_files,
+                    &current_file,
+                    progress_gate,
+                    on_progress,
+                );
+            }
+            Err(RepositoryError::Cancelled) => return Err(RepositoryError::Cancelled),
+            Ok(false) | Err(_) => {
+                downloaded_bytes.fetch_sub(counted.take(), Ordering::AcqRel);
+                remove_target()?;
+            }
+        }
+    }
+
     if zsync::worth_trying(endpoint, entry) {
         let _permit = zsync_gate.acquire(control, failed)?;
         let mut credit = zsync::Credit::default();
@@ -754,7 +935,7 @@ where
     }
 
     let result = (|| {
-        let mut file = HashedFile::create(staging_root, &target)?;
+        let mut file = HashedFile::create(staging_root, &target, entry)?;
         let mut response = https_request(client, endpoint, &remote).map_err(|error| {
             // The metadata came from the same server, so only this file is gone.
             match error {
@@ -853,7 +1034,7 @@ where
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(local_error(error)),
     }
-    let mut file = HashedFile::create(staging_root, &target)?;
+    let mut file = HashedFile::create(staging_root, &target, entry)?;
     let remote = entry.remote_path.to_string_lossy().replace('\\', "/");
     let current_file = entry.local_path.to_string_lossy().into_owned();
     emit_download_progress(
@@ -1018,6 +1199,7 @@ mod https_tests {
             port: listener.local_addr().unwrap().port().into(),
             login: String::new(),
             password: String::new(),
+            swifty: None,
         };
         let server = std::thread::spawn(move || {
             let metadata: &[u8] = include_bytes!("../../tests/fixtures/sync.gz");
@@ -1208,6 +1390,7 @@ mod ftp_tests {
                 port: i32::from(port),
                 login: "anonymous".into(),
                 password: String::new(),
+                swifty: None,
             },
             worker,
         )
@@ -1229,6 +1412,8 @@ mod ftp_tests {
             compressed_size: 0,
             sha1: Some(format!("{:x}", Sha1::digest(contents))),
             compressed: false,
+            swifty_checksum: None,
+            swifty_parts: Vec::new(),
         };
         let mut manifest = SyncManifest {
             kept_folders: None,
@@ -1413,6 +1598,8 @@ mod ftp_tests {
                 compressed_size: 0,
                 sha1: Some(format!("{:x}", Sha1::digest(b"data"))),
                 compressed: false,
+                swifty_checksum: None,
+                swifty_parts: Vec::new(),
             };
             let result = download_entry(
                 &mut ftp,

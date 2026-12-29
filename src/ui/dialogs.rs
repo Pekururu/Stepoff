@@ -295,9 +295,9 @@ impl App {
                 ui,
                 area,
                 &mut y,
-                "Autoconfig URL",
+                "Repository URL",
                 &mut form.url,
-                "https://example.org/.a3s/autoconfig",
+                "https://example.org/.a3s/autoconfig or .../repo.json",
                 true,
             );
             let narrow = Rect::from_min_max(area.min, pos2(area.right() - 108.0, area.bottom()));

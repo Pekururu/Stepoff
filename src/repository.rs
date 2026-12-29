@@ -2,6 +2,7 @@
 pub(crate) mod decoding;
 mod installation;
 mod planning;
+mod swifty;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -9,6 +10,7 @@ mod zsync;
 use decoding::*;
 use installation::*;
 use planning::*;
+use swifty::SwiftyPart;
 use transport::*;
 #[cfg(unix)]
 pub(crate) mod filesystem;
@@ -200,6 +202,7 @@ struct RepositoryEndpoint {
     servers: Vec<PublishedServer>,
     login: String,
     password: String,
+    swifty: Option<swifty::SwiftyRepo>,
 }
 
 #[derive(Debug)]
@@ -221,6 +224,8 @@ struct ManifestEntry {
     compressed_size: u64,
     sha1: Option<String>,
     compressed: bool,
+    swifty_checksum: Option<String>,
+    swifty_parts: Vec<SwiftyPart>,
 }
 
 impl SyncManifest {
@@ -391,6 +396,8 @@ pub async fn plan_sync<F: Fn(CheckProgress) + Send + 'static>(
 enum TransferProtocol {
     Ftp,
     Https,
+    SwiftyHttps,
+    SwiftyHttp,
 }
 
 #[derive(Clone)]
@@ -400,6 +407,7 @@ struct TransferEndpoint {
     port: i32,
     login: String,
     password: String,
+    swifty: Option<swifty::SwiftyRepo>,
 }
 
 pub async fn execute_sync<F>(

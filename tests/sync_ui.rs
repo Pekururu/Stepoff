@@ -157,9 +157,9 @@ fn repository_is_added_checked_and_downloaded() {
     click(&mut harness, "Skip");
     click(&mut harness, "Repositories");
     click(&mut harness, "Add Repo");
-    click(&mut harness, "Autoconfig URL");
+    click(&mut harness, "Repository URL");
     harness
-        .get_by_label("Autoconfig URL")
+        .get_by_label("Repository URL")
         .type_text(&format!("http://127.0.0.1:{http}/autoconfig"));
     settle(&mut harness);
     assert_eq!(

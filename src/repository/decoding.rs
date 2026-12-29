@@ -46,6 +46,7 @@ pub(super) fn decode_autoconfig(
         servers: published_servers(&root)?,
         login,
         password,
+        swifty: None,
     })
 }
 
@@ -311,6 +312,8 @@ pub(super) fn walk_directory(
                     compressed_size,
                     sha1,
                     compressed,
+                    swifty_checksum: None,
+                    swifty_parts: Vec::new(),
                 });
             }
             class => {

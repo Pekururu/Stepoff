@@ -788,7 +788,7 @@ impl App {
                     ui,
                     list,
                     "No repositories yet",
-                    "Add one with the autoconfig URL your unit gave you.",
+                    "Add one with the Arma3Sync or Swifty URL your unit gave you.",
                 );
             } else {
                 empty(
@@ -876,8 +876,13 @@ impl App {
         let contents = detail.snapshot.as_ref().map_or_else(
             || "Not connected yet".to_owned(),
             |snapshot| {
+                let kind = if snapshot.repository.protocol.starts_with("SWIFTY") {
+                    "Swifty  ·  "
+                } else {
+                    ""
+                };
                 format!(
-                    "{}  ·  {}",
+                    "{kind}{}  ·  {}",
                     kit::count(snapshot.addons.len(), "addon"),
                     kit::bytes(snapshot.manifest.total_bytes)
                 )

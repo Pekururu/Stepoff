@@ -6,6 +6,10 @@ pub(super) struct PendingFile {
     pub(super) staged: PathBuf,
     pub(super) size: u64,
     pub(super) sha1: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) swifty_checksum: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) swifty_parts: Vec<SwiftyPart>,
 }
 
 pub(super) const JOURNAL: &str = ".armasync/install.json";
@@ -15,6 +19,7 @@ pub(super) fn staging_path(entry: &ManifestEntry) -> PathBuf {
     digest.update(entry.local_path.as_os_str().as_encoded_bytes());
     digest.update(entry.size.to_le_bytes());
     digest.update(entry.sha1.as_deref().unwrap_or("").as_bytes());
+    digest.update(entry.swifty_checksum.as_deref().unwrap_or("").as_bytes());
     PathBuf::from(format!(".armasync/staging/{:x}.ready", digest.finalize()))
 }
 
@@ -25,6 +30,35 @@ pub(super) fn verify_file(
     expected: Option<&str>,
     control: &SyncControl,
 ) -> Result<(), RepositoryError> {
+    verify_file_full(root, path, size, expected, None, &[], control)
+}
+
+pub(super) fn verify_entry(
+    root: &Directory,
+    path: &Path,
+    entry: &ManifestEntry,
+    control: &SyncControl,
+) -> Result<(), RepositoryError> {
+    verify_file_full(
+        root,
+        path,
+        entry.size,
+        entry.sha1.as_deref(),
+        entry.swifty_checksum.as_deref(),
+        &entry.swifty_parts,
+        control,
+    )
+}
+
+fn verify_file_full(
+    root: &Directory,
+    path: &Path,
+    size: u64,
+    expected_sha1: Option<&str>,
+    expected_swifty: Option<&str>,
+    swifty_parts: &[SwiftyPart],
+    control: &SyncControl,
+) -> Result<(), RepositoryError> {
     let file = root.read(path).map_err(local_error)?;
     if file.metadata().map_err(local_error)?.len() != size {
         return Err(RepositoryError::Sync(format!(
@@ -32,7 +66,14 @@ pub(super) fn verify_file(
             path.display()
         )));
     }
-    if let Some(expected) = expected {
+    if let Some(expected) = expected_swifty {
+        if !swifty::hash_reader(file, swifty_parts, control)?.eq_ignore_ascii_case(expected) {
+            return Err(RepositoryError::Sync(format!(
+                "Swifty checksum mismatch for {}",
+                path.display()
+            )));
+        }
+    } else if let Some(expected) = expected_sha1 {
         if !sha1_reader(file, control)?.eq_ignore_ascii_case(expected) {
             return Err(RepositoryError::Sync(format!(
                 "SHA-1 mismatch for {}",
@@ -83,11 +124,13 @@ fn recover_install_reporting(
         match root.read(&entry.staged) {
             Ok(_) => {
                 if !verified {
-                    verify_file(
+                    verify_file_full(
                         root,
                         &entry.staged,
                         entry.size,
                         entry.sha1.as_deref(),
+                        entry.swifty_checksum.as_deref(),
+                        &entry.swifty_parts,
                         control,
                     )?;
                 }
@@ -98,11 +141,13 @@ fn recover_install_reporting(
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                verify_file(
+                verify_file_full(
                     root,
                     &entry.target,
                     entry.size,
                     entry.sha1.as_deref(),
+                    entry.swifty_checksum.as_deref(),
+                    &entry.swifty_parts,
                     control,
                 )?;
             }
@@ -123,7 +168,12 @@ fn recover_install_reporting(
 fn remember_installed(root: &Directory, entries: &[&ManifestEntry]) {
     let mut cache = crate::check_cache::Cache::load(root);
     for entry in entries {
-        if let Some(sha1) = &entry.sha1
+        let hash = entry
+            .swifty_checksum
+            .as_deref()
+            .map(swifty::cache_value)
+            .or_else(|| entry.sha1.clone());
+        if let Some(hash) = hash
             && let Ok(metadata) = root
                 .read(&entry.local_path)
                 .and_then(|file| file.metadata())
@@ -132,7 +182,7 @@ fn remember_installed(root: &Directory, entries: &[&ManifestEntry]) {
                 &entry.local_path.to_string_lossy(),
                 entry.size,
                 crate::check_cache::modified_at(&metadata),
-                sha1.clone(),
+                hash,
             );
         }
     }
@@ -177,7 +227,7 @@ where
     for entry in &entries {
         control.checkpoint()?;
         let staged = staging_path(entry);
-        if verify_file(root, &staged, entry.size, entry.sha1.as_deref(), control).is_err() {
+        if verify_entry(root, &staged, entry, control).is_err() {
             control.checkpoint()?;
             match root.remove_unsynced(&staged) {
                 Ok(()) => {}
@@ -223,6 +273,8 @@ where
                 staged: staging_path(entry),
                 size: entry.size,
                 sha1: entry.sha1.clone(),
+                swifty_checksum: entry.swifty_checksum.clone(),
+                swifty_parts: entry.swifty_parts.clone(),
             })
             .collect::<Vec<_>>();
         root.write_atomic(

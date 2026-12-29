@@ -93,6 +93,7 @@ mod sync_control_tests {
             port: 8443,
             login: String::new(),
             password: String::new(),
+            swifty: None,
         };
         let url = https_resource_url(&endpoint, "@Addon/a file#1.pbo").unwrap();
         assert_eq!(url.scheme(), "https");
@@ -110,6 +111,7 @@ mod sync_control_tests {
             port: 443,
             login: String::new(),
             password: String::new(),
+            swifty: None,
         };
         assert!(https_resource_url(&endpoint, ".a3s/sync").is_err());
     }
@@ -185,6 +187,8 @@ mod sync_control_tests {
                 compressed_size: 0,
                 sha1: Some("a".repeat(40)),
                 compressed: false,
+                swifty_checksum: None,
+                swifty_parts: Vec::new(),
             })
             .collect();
         SyncManifest {
@@ -246,6 +250,8 @@ mod sync_control_tests {
             compressed_size: 0,
             sha1,
             compressed: false,
+            swifty_checksum: None,
+            swifty_parts: Vec::new(),
         }
     }
 
@@ -566,6 +572,8 @@ mod reliability_tests {
             compressed_size: 0,
             sha1: Some(format!("{:x}", Sha1::digest(contents))),
             compressed: false,
+            swifty_checksum: None,
+            swifty_parts: Vec::new(),
         }
     }
 
@@ -660,6 +668,7 @@ mod reliability_tests {
             port: 0,
             login: String::new(),
             password: String::new(),
+            swifty: None,
         };
         let error = download_and_install(
             &endpoint,
@@ -765,6 +774,8 @@ mod reliability_tests {
             staged: staging_path(item),
             size: item.size,
             sha1: item.sha1.clone(),
+            swifty_checksum: None,
+            swifty_parts: Vec::new(),
         });
         root.write_atomic(&pending[0].staged, b"one").unwrap();
         root.write_atomic(&pending[1].staged, b"two").unwrap();
@@ -803,6 +814,8 @@ mod reliability_tests {
                 staged: staging_path(&item),
                 size: item.size,
                 sha1: item.sha1.clone(),
+                swifty_checksum: None,
+                swifty_parts: Vec::new(),
             }];
             root.write_atomic(Path::new(JOURNAL), &serde_json::to_vec(&pending).unwrap())
                 .unwrap();
@@ -828,6 +841,8 @@ mod reliability_tests {
             staged: staged.clone(),
             size: item.size,
             sha1: item.sha1,
+            swifty_checksum: None,
+            swifty_parts: Vec::new(),
         }];
         root.write_atomic(Path::new(JOURNAL), &serde_json::to_vec(&pending).unwrap())
             .unwrap();
@@ -946,6 +961,7 @@ mod reliability_tests {
             port: 0,
             login: String::new(),
             password: String::new(),
+            swifty: None,
         };
         let result = download_and_install(
             &endpoint,
