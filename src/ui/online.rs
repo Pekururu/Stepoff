@@ -2,11 +2,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{
-    self, Align, Color32, CursorIcon, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2,
-};
-
-const ONLINE_GREEN: Color32 = Color32::from_rgb(76, 196, 114);
+use eframe::egui::{self, Align, CursorIcon, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
 
 use super::{
     App,
@@ -101,6 +97,7 @@ impl App {
                 port: published.port,
                 password: published.password.clone(),
                 teamspeak_url: None,
+                ignored_mods: Vec::new(),
             };
             if !known.contains(&key(&server)) {
                 known.push(key(&server));
@@ -236,7 +233,16 @@ impl App {
             self.save_settings(settings);
         }
 
-        let details = Rect::from_min_max(pos2(body.left(), body.bottom() - 136.0), body.max);
+        let selected_compat = selected
+            .as_ref()
+            .and_then(|server| self.online.compatibility(&server.id).cloned());
+        let has_missing_chips = matches!(
+            &selected_compat,
+            Some(Some(report)) if !report.missing_entries.is_empty()
+        );
+        let details_height = if has_missing_chips { 170.0 } else { 136.0 };
+        let details =
+            Rect::from_min_max(pos2(body.left(), body.bottom() - details_height), body.max);
         let pane = Rect::from_min_max(
             pos2(body.left(), top + 52.0),
             pos2(body.right(), details.top() - 16.0),
@@ -266,7 +272,7 @@ impl App {
         );
         let Some(server) = selected else { return };
         let (badge_label, badge_color) = match self.online.statuses.get(&key(&server)) {
-            Some(Some(Ok(st))) => (format!("ONLINE  ·  {} ms", st.ping), ONLINE_GREEN),
+            Some(Some(Ok(st))) => (format!("ONLINE  ·  {} ms", st.ping), kit::colors().success),
             Some(Some(Err(_))) => ("OFFLINE".to_owned(), kit::colors().danger),
             _ => ("CHECKING…".to_owned(), kit::colors().muted),
         };
@@ -355,36 +361,119 @@ impl App {
             kit::colors().text,
             Align::Min,
         );
-        let compat_state = self.online.compatibility(&server.id).cloned();
+        let compat_state = selected_compat;
         let checking_compat = matches!(compat_state, Some(None));
         let matchable_report = match &compat_state {
             Some(Some(report)) if !report.server_mods.is_empty() => Some(report.clone()),
             _ => None,
         };
-        let (sub_text, sub_color, sub_tip) = match compat_state {
+        let mut ignore_requested: Option<String> = None;
+        if let Some(Some(report)) = &compat_state
+            && !report.missing_entries.is_empty()
+        {
+            let chip_y = details.top() + 70.0;
+            let chip_h = 22.0;
+            let row_right = details.right() - 20.0;
+            let mut x = left;
+            let prefix_w = kit::text(
+                ui,
+                rect(x, chip_y, 72.0, chip_h),
+                "Missing:",
+                Font::Medium.id(11.5),
+                kit::colors().warning,
+                Align::Min,
+            );
+            x += prefix_w + 8.0;
+            let total = report.missing_entries.len();
+            let mut shown = 0usize;
+            for (index, entry) in report.missing_entries.iter().enumerate() {
+                let remaining_after = total - index - 1;
+                let overflow_reserve = if remaining_after > 0 { 76.0 } else { 0.0 };
+                let short = entry.short_name();
+                let available = row_right - x - overflow_reserve;
+                let width = kit::chip_width(ui, &short, 210.0);
+                if shown > 0 && width > available {
+                    break;
+                }
+                let chip_w = width.min((row_right - x).max(44.0));
+                let chip_rect = rect(x, chip_y, chip_w, chip_h);
+                let detail = entry.display_label();
+                let body_tip =
+                    format!("{detail}\nClick × to ignore for this server (reversible in Edit)");
+                let dismiss_tip = format!("Ignore {short} for this server");
+                if kit::removable_chip(
+                    ui,
+                    chip_rect,
+                    (&server.id, index, &short),
+                    &short,
+                    kit::colors().warning,
+                    &format!("Ignore {short}"),
+                    &body_tip,
+                    &dismiss_tip,
+                ) {
+                    ignore_requested = Some(entry.ignore_key());
+                }
+                x += chip_w + 6.0;
+                shown += 1;
+            }
+            if shown < total {
+                let rest = total - shown;
+                let more_label = format!("+{rest} more");
+                let more_w = (kit::chip_width(ui, &more_label, 96.0) - 14.0).max(58.0);
+                let more_rect = rect(x, chip_y, more_w.min((row_right - x).max(44.0)), chip_h);
+                kit::fill(ui, more_rect, kit::colors().input);
+                ui.painter().rect_stroke(
+                    more_rect,
+                    egui::CornerRadius::same(2),
+                    egui::Stroke::new(1.0_f32, kit::colors().border),
+                    egui::StrokeKind::Inside,
+                );
+                kit::text(
+                    ui,
+                    more_rect,
+                    &more_label,
+                    Font::Medium.id(11.0),
+                    kit::colors().secondary,
+                    Align::Center,
+                );
+                let hidden_tip = report.missing_entries[shown..]
+                    .iter()
+                    .map(|m| format!("• {}", m.display_label()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ui.interact(
+                    more_rect,
+                    ui.id().with(("missing-more", &server.id)),
+                    Sense::hover(),
+                )
+                .on_hover_text(hidden_tip);
+            }
+        }
+        if let Some(mod_key) = ignore_requested {
+            self.ignore_server_mod(&server.id, &mod_key);
+        }
+
+        let compat_state = self.online.compatibility(&server.id).cloned();
+        let (status_text, status_color, sub_tip) = match compat_state {
             Some(None) => (
-                format!("Address: {address}  ·  Checking server mod compatibility…"),
+                "Checking server mod compatibility…".to_owned(),
                 kit::colors().accent,
                 None,
             ),
             Some(Some(report)) => {
                 let color = if report.has_issues() {
-                    kit::colors().danger
+                    kit::colors().warning
                 } else if report.query_error.is_some() {
                     kit::colors().muted
                 } else {
-                    kit::colors().accent
+                    kit::colors().success
                 };
                 let tip = report.details_text();
-                (
-                    format!("Address: {address}  ·  {}", report.summary()),
-                    color,
-                    (!tip.is_empty()).then_some(tip),
-                )
+                (report.summary(), color, (!tip.is_empty()).then_some(tip))
             }
             None => (
                 format!(
-                    "Address: {address}  ·  {} in the current load order",
+                    "{} in the current load order",
                     kit::count(self.modline.len(), "addon")
                 ),
                 kit::colors().secondary,
@@ -428,13 +517,13 @@ impl App {
                 .on_hover_text("Activate a group matching this server's required mods and open Steam links for missing ones")
                 .clicked()
             {
-                self.match_server_mods(&server.name, &report);
+                self.match_server_mods(&server.name, &report, &server.ignored_mods);
             }
             btn_right = match_btn.left() - 8.0;
         }
         let copy_btn = rect(btn_right - 118.0, bottom, 118.0, 36.0);
         if kit::button("Copy Address").show(ui, copy_btn).clicked() {
-            ui.ctx().copy_text(address);
+            ui.ctx().copy_text(address.clone());
             self.report(Ok("Server address copied".into()));
         }
         btn_right = copy_btn.left() - 8.0;
@@ -455,21 +544,45 @@ impl App {
         btn_right = check_btn.left() - 12.0;
 
         let sub_rect = rect(left, bottom, (btn_right - left).max(120.0), 36.0);
-        kit::text(
+        let addr_text = format!("Address: {address}");
+        let addr_w = kit::text(
             ui,
             sub_rect,
-            &sub_text,
+            &addr_text,
             Font::Regular.id(12.0),
-            sub_color,
+            kit::colors().secondary,
             Align::Min,
         );
-        if let Some(tip) = sub_tip {
-            ui.interact(
-                sub_rect,
-                ui.id().with(("compat-tip", &server.id)),
-                Sense::hover(),
-            )
-            .on_hover_text(tip);
+        let sep_x = sub_rect.left() + addr_w;
+        if sep_x < sub_rect.right() - 12.0 {
+            let sep_w = kit::text(
+                ui,
+                Rect::from_min_max(pos2(sep_x, sub_rect.top()), sub_rect.max),
+                "  ·  ",
+                Font::Regular.id(12.0),
+                kit::colors().muted,
+                Align::Min,
+            );
+            let status_x = sep_x + sep_w;
+            if status_x < sub_rect.right() {
+                let status_rect = Rect::from_min_max(pos2(status_x, sub_rect.top()), sub_rect.max);
+                kit::text(
+                    ui,
+                    status_rect,
+                    &status_text,
+                    Font::Medium.id(12.0),
+                    status_color,
+                    Align::Min,
+                );
+                if let Some(tip) = sub_tip {
+                    ui.interact(
+                        status_rect,
+                        ui.id().with(("compat-tip", &server.id)),
+                        Sense::hover(),
+                    )
+                    .on_hover_text(tip);
+                }
+            }
         }
     }
 
@@ -601,7 +714,7 @@ impl App {
                     match self.online.statuses.get(&key(server)) {
                         Some(Some(Ok(status))) => (
                             "Online",
-                            ONLINE_GREEN,
+                            kit::colors().success,
                             format!(
                                 "Online · {} ms · {}/{} players{}",
                                 status.ping,

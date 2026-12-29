@@ -59,6 +59,7 @@ pub(super) struct ServerForm {
     port: String,
     password: String,
     teamspeak_url: String,
+    ignored_mods: Vec<String>,
     show_password: bool,
     error: Option<String>,
 }
@@ -72,6 +73,7 @@ impl ServerForm {
             port: server.port.to_string(),
             password: server.password.clone().unwrap_or_default(),
             teamspeak_url: server.teamspeak_url.clone().unwrap_or_default(),
+            ignored_mods: server.ignored_mods.clone(),
             show_password: false,
             error: None,
         }
@@ -273,8 +275,10 @@ impl App {
         } else {
             "Add server"
         };
+        let has_ignored = !form.ignored_mods.is_empty();
+        let modal_height = if has_ignored { 582.0 } else { 476.0 };
         let mut answer = Answer::Open;
-        let closed = kit::modal(ctx, "server", vec2(460.0, 476.0), |ui, area| {
+        let closed = kit::modal(ctx, "server", vec2(460.0, modal_height), |ui, area| {
             let mut y = title_row(ui, area, title);
             field(ui, area, &mut y, "Name", &mut form.name, "", false);
             field(
@@ -336,6 +340,74 @@ impl App {
             {
                 form.show_password = !form.show_password;
             }
+            if has_ignored {
+                y += 72.0;
+                kit::text(
+                    ui,
+                    rect(left, y, width - 76.0, 18.0),
+                    &format!("Ignored server mods ({})", form.ignored_mods.len()),
+                    Font::Medium.id(11.5),
+                    kit::colors().secondary,
+                    Align::Min,
+                );
+                if kit::button("Clear all")
+                    .size(10.5)
+                    .show(ui, rect(left + width - 68.0, y - 3.0, 68.0, 22.0))
+                    .on_hover_text("Stop ignoring all dismissed server mods")
+                    .clicked()
+                {
+                    form.ignored_mods.clear();
+                }
+                let box_rect = rect(left, y + 24.0, width, 68.0);
+                kit::fill(ui, box_rect, kit::colors().canvas);
+                ui.painter().rect_stroke(
+                    box_rect,
+                    egui::CornerRadius::same(2),
+                    egui::Stroke::new(1.0_f32, kit::colors().border),
+                    egui::StrokeKind::Inside,
+                );
+                let mut remove_idx: Option<usize> = None;
+                let inner = box_rect.shrink(6.0);
+                kit::scroll(ui, inner, "edit-ignored-mods", |ui| {
+                    let row_w = inner.width().max(100.0);
+                    let mut rows: Vec<Vec<(usize, String, f32)>> = vec![Vec::new()];
+                    let mut cur_x = 0.0_f32;
+                    for (index, item) in form.ignored_mods.iter().enumerate() {
+                        let w = kit::chip_width(ui, item, row_w);
+                        if !rows.last().unwrap().is_empty() && cur_x + w > row_w {
+                            rows.push(Vec::new());
+                            cur_x = 0.0;
+                        }
+                        rows.last_mut().unwrap().push((index, item.clone(), w));
+                        cur_x += w + 6.0;
+                    }
+                    for row_items in rows {
+                        let (row_rect, _) = kit::row(ui, 26.0, Sense::hover());
+                        let mut x = row_rect.left();
+                        for (index, item, w) in row_items {
+                            let chip_rect = rect(x, row_rect.top() + 2.0, w, 22.0);
+                            if kit::removable_chip(
+                                ui,
+                                chip_rect,
+                                ("edit-ignored", index, &item),
+                                &item,
+                                kit::colors().border,
+                                &format!("Restore {item}"),
+                                &format!("{item} is ignored in mod checks for this server"),
+                                &format!("Stop ignoring {item}"),
+                            ) {
+                                remove_idx = Some(index);
+                            }
+                            x += w + 6.0;
+                        }
+                    }
+                });
+                if let Some(index) = remove_idx
+                    && index < form.ignored_mods.len()
+                {
+                    form.ignored_mods.remove(index);
+                }
+            }
             answer = buttons(
                 ui,
                 area,
@@ -364,13 +436,15 @@ impl App {
                     }
                 }
             };
+            let server_id = form.id.clone().unwrap_or_else(|| new_id("server"));
             let server = SavedServer {
-                id: form.id.clone().unwrap_or_else(|| new_id("server")),
+                id: server_id.clone(),
                 name: form.name.trim().into(),
                 address: form.address.trim().into(),
                 port,
                 password: (!form.password.is_empty()).then(|| form.password.clone()),
                 teamspeak_url,
+                ignored_mods: form.ignored_mods.clone(),
             };
             let mut settings = self.options.settings.clone();
             match settings
@@ -387,6 +461,7 @@ impl App {
                 return Some(Dialog::Server(form));
             }
             self.save_settings(settings);
+            self.recompute_server_compatibility(&server_id);
             return None;
         }
         (!closed && matches!(answer, Answer::Open)).then_some(Dialog::Server(form))
@@ -1525,7 +1600,7 @@ impl App {
                         egui::Label::new(
                             egui::RichText::new(report.summary())
                                 .font(Font::Semi.id(12.5))
-                                .color(kit::colors().danger),
+                                .color(kit::colors().warning),
                         )
                         .wrap(),
                     );
@@ -1626,11 +1701,11 @@ impl App {
                         .clicked()
                 {
                     let report = report.clone();
-                    let name = self
+                    let (name, ignored) = self
                         .server()
-                        .map(|s| s.name.clone())
-                        .unwrap_or_else(|| "Server".into());
-                    self.match_server_mods(&name, &report);
+                        .map(|s| (s.name.clone(), s.ignored_mods.clone()))
+                        .unwrap_or_else(|| ("Server".into(), Vec::new()));
+                    self.match_server_mods(&name, &report, &ignored);
                     close = true;
                 }
                 if kit::button("Cancel")

@@ -128,6 +128,7 @@ mod tests {
                 port: 2302,
                 password: Some("secret".into()),
                 teamspeak_url: None,
+                ignored_mods: Vec::new(),
             }],
             ..Default::default()
         };

@@ -22,6 +22,8 @@ pub struct Colors {
     pub accent: Color32,
     /// Text and icons on top of the accent colour.
     pub on_accent: Color32,
+    pub warning: Color32,
+    pub success: Color32,
     pub danger: Color32,
     hover: Color32,
     row_hover: Color32,
@@ -49,7 +51,9 @@ impl Colors {
             text: color(base.text),
             accent: color(base.accent),
             on_accent: color(on_accent),
-            // Fixed, so that a problem looks the same in every palette.
+            // Fixed, so that status states look consistent in every palette.
+            warning: Color32::from_rgb(0xe8, 0xa8, 0x38),
+            success: Color32::from_rgb(0x4c, 0xc4, 0x72),
             danger: Color32::from_rgb(0xd6, 0x6b, 0x65),
             hover: shade(0.18),
             row_hover: shade(0.09),
@@ -646,6 +650,88 @@ pub fn pill(ui: &Ui, rect: Rect, value: &str, color: Color32) {
         Align::Center,
         0.4,
     );
+}
+
+/// Measures the rendered width of a compact removable chip (`label ×`).
+pub fn chip_width(ui: &Ui, label: &str, max_width: f32) -> f32 {
+    let font = Font::Medium.id(11.0);
+    let label_w = ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(label.to_owned(), font, colors().text)
+            .size()
+            .x
+    });
+    (label_w + 32.0).min(max_width).max(44.0)
+}
+
+/// Renders a compact removable chip (`label ×`) inside `area`.
+/// Returns `true` when the `×` dismiss button is clicked.
+#[allow(clippy::too_many_arguments)]
+pub fn removable_chip(
+    ui: &Ui,
+    area: Rect,
+    salt: impl std::hash::Hash,
+    label: &str,
+    border_color: Color32,
+    dismiss_label: &str,
+    body_tooltip: &str,
+    dismiss_tooltip: &str,
+) -> bool {
+    let dismiss_rect = Rect::from_min_max(
+        pos2((area.right() - 20.0).max(area.left()), area.top()),
+        area.max,
+    );
+    let body_rect = Rect::from_min_max(area.min, pos2(dismiss_rect.left(), area.bottom()));
+    let id = ui.id().with(("chip", salt));
+    let dismiss_resp = clickable(ui, dismiss_rect, id.with("dismiss"), dismiss_label, true);
+    let body_resp = ui.interact(body_rect, id.with("body"), Sense::hover());
+
+    let fill_color = if dismiss_resp.hovered() || body_resp.hovered() {
+        colors().hover
+    } else {
+        colors().input
+    };
+    fill(ui, area, fill_color);
+    ui.painter().rect_stroke(
+        area,
+        RADIUS,
+        Stroke::new(1.0_f32, border_color),
+        StrokeKind::Inside,
+    );
+
+    let text_rect = Rect::from_min_max(
+        pos2(area.left() + 8.0, area.top()),
+        pos2(
+            (dismiss_rect.left() - 2.0).max(area.left() + 8.0),
+            area.bottom(),
+        ),
+    );
+    text(
+        ui,
+        text_rect,
+        label,
+        Font::Medium.id(11.0),
+        colors().text,
+        Align::Min,
+    );
+
+    let x_color = if dismiss_resp.hovered() {
+        border_color
+    } else {
+        colors().secondary
+    };
+    text(
+        ui,
+        dismiss_rect,
+        "×",
+        Font::Semi.id(12.5),
+        x_color,
+        Align::Center,
+    );
+    focus_ring(ui, area, &dismiss_resp);
+
+    let _ = body_resp.on_hover_text(body_tooltip);
+    dismiss_resp.on_hover_text(dismiss_tooltip).clicked()
 }
 
 pub fn focus_ring(ui: &Ui, rect: Rect, response: &Response) {

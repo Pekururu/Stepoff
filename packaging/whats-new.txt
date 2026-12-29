@@ -1,3 +1,3 @@
-16 languages & flag grid: Switch languages live in Settings with automatic CJK fonts and custom .toml packs.
-Online & Match Mods: Live Online/Offline status, player list, Direct Connect, Match Mods and TS3 auto-connect.
-Bundles, apps & RPT logs: Shareable .stepoff unit bundles, Workshop collections, custom apps, CLI and RPT viewer.
+Inline missing server mods: Selected Server Details now shows missing mods as removable chips with one-click per-server ignore.
+Reversible ignore list & amber status: Manage ignored server-side mods inside Edit server, with neutral addresses and amber warning states.
+Launch TeamSpeak button: Start TeamSpeak 3 directly from the bottom launch bar right next to Start Game (with server TS3 auto-connect).

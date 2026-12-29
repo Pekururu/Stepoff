@@ -368,6 +368,7 @@ impl Settings {
                 password: optional_string_field(server, "password")
                     .filter(|password| !password.is_empty()),
                 teamspeak_url: None,
+                ignored_mods: Vec::new(),
             });
         }
     }
