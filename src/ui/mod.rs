@@ -32,9 +32,11 @@ use crate::{
     launcher_options::{self, SavedServer},
     launcher_profiles::{self, LauncherProfiles},
     look::Look,
+    missions::{self, LocalMission},
     model::{LaunchAddonInput, LaunchAddonKind, LauncherEnvironment, LauncherOptionsView},
     server_query::ServerStatus,
     sources::{self, AddonSource, DiscoveredAddon},
+    steam::ArmaInstallation,
     updates::{self, Update},
 };
 use kit::{Font, rect};
@@ -116,6 +118,8 @@ struct Scan {
     blocker: Option<String>,
     /// Where Arma 3 is, also when something else keeps it from starting.
     game: Option<String>,
+    installation: Option<ArmaInstallation>,
+    missions: Vec<LocalMission>,
 }
 
 enum FolderTarget {
@@ -131,6 +135,7 @@ enum FolderTarget {
 enum Event {
     Scanned(u64, Box<Result<Scan, String>>),
     Environment(Box<LauncherEnvironment>, Vec<String>),
+    Missions(u64, Vec<LocalMission>),
     Arma3Sync(PathBuf),
     MeasuredBatch(u64, Vec<(String, Measure)>),
     MeasureDone(u64),
@@ -186,6 +191,7 @@ pub struct App {
     allocators: Vec<String>,
 
     generation: u64,
+    mission_generation: u64,
     catalog_version: u64,
     measures_version: u64,
     scanning: bool,
@@ -193,6 +199,8 @@ pub struct App {
     blocker: Option<String>,
     /// Where Arma 3 is, also when something else keeps it from starting.
     game: Option<String>,
+    installation: Option<ArmaInstallation>,
+    missions: Vec<LocalMission>,
     catalog: Vec<DiscoveredAddon>,
     by_id: HashMap<String, usize>,
     sources: Vec<AddonSource>,
@@ -262,12 +270,15 @@ impl App {
             },
             allocators: Vec::new(),
             generation: 0,
+            mission_generation: 0,
             catalog_version: 0,
             measures_version: 0,
             scanning: false,
             measuring: false,
             blocker: None,
             game: None,
+            installation: None,
+            missions: Vec::new(),
             catalog: Vec::new(),
             by_id: HashMap::new(),
             sources: Vec::new(),
@@ -421,14 +432,17 @@ impl App {
 
     fn scan_with(&mut self, use_cache: bool) {
         self.generation += 1;
+        self.mission_generation += 1;
         self.scanning = true;
         self.measuring = true;
         let generation = self.generation;
         let settings = self.options.settings.clone();
+        let player_profile = self.selection.player_profile.clone();
+        let include_mp = settings.include_mp_missions;
         let worker = self.worker.clone();
         std::thread::spawn(move || {
             // Discover Arma/Steam once and reuse across environment, Workshop,
-            // DLC, and readiness checks instead of repeating registry/VDF scans.
+            // DLC, missions, and readiness checks instead of repeating registry/VDF scans.
             let installation = crate::steam::discover_arma();
             // Finding player profiles walks Arma's profile folders; run it in
             // parallel so the addon lists do not wait for it.
@@ -452,6 +466,11 @@ impl App {
                 // The lists should not wait for this to work.
                 let _ = sources::connect_workshop_with(installation.as_ref());
                 let (catalog, sources) = sources::scan()?;
+                let missions = missions::discover(
+                    installation.as_ref(),
+                    player_profile.as_deref(),
+                    include_mp,
+                );
                 Ok(Scan {
                     catalog,
                     sources,
@@ -462,6 +481,8 @@ impl App {
                         .map(|arma| &arma.game_directory)
                         .filter(|folder| folder.join(game_launch::GAME).is_file())
                         .map(|folder| folder.to_string_lossy().into_owned()),
+                    installation,
+                    missions,
                 })
             })();
             let folders = result
@@ -591,12 +612,18 @@ impl App {
                             self.dlc = scan.dlc;
                             self.blocker = scan.blocker;
                             self.game = scan.game;
+                            self.installation = scan.installation;
+                            self.missions = scan.missions;
                             self.catalog_version += 1;
                             self.relink_addons();
                         }
                         Err(error) => self.report(Err(error)),
                     }
                 }
+                Event::Missions(generation, missions) if generation == self.mission_generation => {
+                    self.missions = missions;
+                }
+                Event::Missions(..) => {}
                 Event::MeasuredBatch(generation, batch) if generation == self.generation => {
                     for (id, measure) in batch {
                         self.measures.insert(id, measure);
@@ -820,6 +847,22 @@ impl App {
         (duplicates > 0).then(|| kit::count(duplicates, "duplicate"))
     }
 
+    /// Re-scans local Eden Editor missions for the active player profile off the UI thread.
+    pub(super) fn refresh_missions(&mut self) {
+        self.mission_generation += 1;
+        let generation = self.mission_generation;
+        let installation = self.installation.clone();
+        let player_profile = self.selection.player_profile.clone();
+        let include_mp = self.options.settings.include_mp_missions;
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let installation = installation.or_else(crate::steam::discover_arma);
+            let found =
+                missions::discover(installation.as_ref(), player_profile.as_deref(), include_mp);
+            worker.send(Event::Missions(generation, found));
+        });
+    }
+
     fn server(&self) -> Option<&SavedServer> {
         let id = self.selection.selected_server_id.as_ref()?;
         self.options
@@ -827,6 +870,26 @@ impl App {
             .servers
             .iter()
             .find(|server| &server.id == id)
+    }
+
+    fn selected_mission(&self) -> Option<&LocalMission> {
+        let path = self.selection.selected_mission.as_deref()?;
+        self.missions
+            .iter()
+            .find(|mission| mission.path_string() == path)
+    }
+
+    pub(super) fn launch_target_subtitle(&self) -> String {
+        if let Some(server) = self.server() {
+            return server_label(server);
+        }
+        if let Some(mission) = self.selected_mission() {
+            return mission.target_label();
+        }
+        if let Some(path) = self.selection.selected_mission.as_deref() {
+            return missions::label_from_path(Path::new(path));
+        }
+        "To the main menu".into()
     }
 
     fn launch_inputs(&self) -> Vec<LaunchAddonInput> {
@@ -859,6 +922,10 @@ impl App {
         self.launch = Some(dialogs::Launch::new());
         let addons = self.launch_inputs();
         let server = self.server().map(|server| server.id.clone());
+        let mission = server
+            .is_none()
+            .then(|| self.selection.selected_mission.clone())
+            .flatten();
         let profile = self.selection.player_profile.clone();
         let launch_teamspeak = self.options.settings.launch_teamspeak_with_arma;
         let active_modline = self.modline.clone();
@@ -901,7 +968,7 @@ impl App {
                 }
             }
             let on_step = |step| worker.send(Event::Launching(step));
-            let result = game_launch::launch(addons, server, profile, on_step).map(|_| ());
+            let result = game_launch::launch(addons, server, mission, profile, on_step).map(|_| ());
             worker.send(Event::Launched(result));
         });
     }
@@ -964,7 +1031,7 @@ impl App {
                 pos2(search.left() + 30.0, 8.0),
                 pos2((search.right() - 54.0).max(search.left() + 30.0), 44.0),
             ),
-            "Search addons, groups, servers...",
+            "Search addons, groups, servers, missions...",
             Font::Regular.id(11.5),
             kit::colors().muted,
             Align::Min,
@@ -1117,6 +1184,7 @@ impl App {
             let mut selection = self.selection.clone();
             selection.player_profile = profile;
             self.save_selection(selection);
+            self.refresh_missions();
         }
     }
 
@@ -1199,7 +1267,7 @@ impl App {
             );
         };
         label(ui, 20.0, "Launcher Profile");
-        label(ui, 332.0, "Join Server");
+        label(ui, 332.0, "Launch Target");
         #[cfg(windows)]
         label(ui, 820.0 + right, "Game Version");
 
@@ -1224,29 +1292,99 @@ impl App {
             }
         }
 
-        let servers = &self.options.settings.servers;
-        let mut names = vec!["No server · main menu".to_owned()];
-        names.extend(servers.iter().map(server_label));
-        let current = self.server().map_or_else(|| names[0].clone(), server_label);
+        let current_target = if let Some(server) = self.server() {
+            server_label(server)
+        } else if let Some(mission) = self.selected_mission() {
+            mission.target_label()
+        } else if let Some(path) = self.selection.selected_mission.as_deref() {
+            missions::label_from_path(Path::new(path))
+        } else {
+            "Main menu".to_owned()
+        };
         let status = if self.server().is_some() {
             kit::colors().text
+        } else if self.selection.selected_mission.is_some() {
+            kit::colors().accent
         } else {
             kit::colors().muted
         };
         #[cfg(windows)]
-        let server_width = 392.0 + right;
+        let target_width = 374.0 + right;
         #[cfg(not(windows))]
-        let server_width = 686.0 + right;
-        if let Some(index) = kit::select(
+        let target_width = 668.0 + right;
+        let target_rect = rect(426.0, top + 11.0, target_width, 34.0);
+        let response = kit::dropdown(
             ui,
-            rect(408.0, top + 11.0, server_width, 34.0),
-            "Join server",
-            &current,
+            target_rect,
+            "Launch target",
+            &current_target,
             Some(status),
-            &names,
-        ) {
-            let id = index.checked_sub(1).map(|index| servers[index].id.clone());
-            self.select_server(id);
+        );
+        enum PickedTarget {
+            MainMenu,
+            Server(String),
+            Mission(String),
+        }
+        let mut picked_target = None;
+        let mut toggle_mp = None;
+        let include_mp = self.options.settings.include_mp_missions;
+        let selected_server = self.selection.selected_server_id.clone();
+        let selected_mission = self.selection.selected_mission.clone();
+        egui::Popup::menu(&response)
+            .width((target_rect.width() - 10.0).max(260.0))
+            .show(|ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width((target_rect.width() - 10.0).max(260.0));
+                        let is_main = selected_server.is_none() && selected_mission.is_none();
+                        if ui.selectable_label(is_main, "Main menu").clicked() {
+                            picked_target = Some(PickedTarget::MainMenu);
+                        }
+                        if !self.options.settings.servers.is_empty() {
+                            ui.separator();
+                            ui.weak("SERVERS");
+                            for server in &self.options.settings.servers {
+                                let active = selected_server.as_deref() == Some(&server.id);
+                                if ui.selectable_label(active, server_label(server)).clicked() {
+                                    picked_target = Some(PickedTarget::Server(server.id.clone()));
+                                }
+                            }
+                        }
+                        ui.separator();
+                        ui.weak("LOCAL MISSIONS (EDEN EDITOR)");
+                        if self.missions.is_empty() {
+                            ui.weak("No local missions found for this profile");
+                        } else {
+                            for mission in &self.missions {
+                                let path = mission.path_string();
+                                let active = selected_mission.as_deref() == Some(path.as_str());
+                                if ui.selectable_label(active, mission.menu_label()).clicked() {
+                                    picked_target = Some(PickedTarget::Mission(path));
+                                }
+                            }
+                        }
+                        ui.separator();
+                        let mut mp = include_mp;
+                        if ui
+                            .checkbox(&mut mp, "Include multiplayer missions (mpmissions)")
+                            .changed()
+                        {
+                            toggle_mp = Some(mp);
+                        }
+                    });
+            });
+        match picked_target {
+            Some(PickedTarget::MainMenu) => self.select_server(None),
+            Some(PickedTarget::Server(id)) => self.select_server(Some(id)),
+            Some(PickedTarget::Mission(path)) => self.select_mission(Some(path)),
+            None => {}
+        }
+        if let Some(mp) = toggle_mp {
+            let mut settings = self.options.settings.clone();
+            settings.include_mp_missions = mp;
+            self.save_settings(settings);
+            self.refresh_missions();
         }
         #[cfg(windows)]
         {
@@ -1282,6 +1420,14 @@ impl App {
     fn select_server(&mut self, id: Option<String>) {
         let mut selection = self.selection.clone();
         selection.selected_server_id = id;
+        selection.selected_mission = None;
+        self.save_selection(selection);
+    }
+
+    fn select_mission(&mut self, path: Option<String>) {
+        let mut selection = self.selection.clone();
+        selection.selected_server_id = None;
+        selection.selected_mission = path;
         self.save_selection(selection);
     }
 

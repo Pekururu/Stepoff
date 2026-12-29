@@ -12,6 +12,7 @@ pub mod launch_selection;
 pub mod launcher_options;
 pub mod launcher_profiles;
 pub mod look;
+pub mod missions;
 pub mod model;
 pub mod persistence;
 pub mod preset;

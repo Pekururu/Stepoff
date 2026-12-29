@@ -69,7 +69,12 @@ fn config_files(settings: &LauncherSettings, installation: &ArmaInstallation) ->
 }
 
 #[cfg(windows)]
-fn documents(_: &ArmaInstallation) -> Vec<PathBuf> {
+pub(crate) fn documents(_: &ArmaInstallation) -> Vec<PathBuf> {
+    documents_windows()
+}
+
+#[cfg(windows)]
+pub(crate) fn documents_windows() -> Vec<PathBuf> {
     use std::os::windows::process::CommandExt;
     // OneDrive and users can move Documents; Windows keeps the place here.
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
@@ -88,7 +93,7 @@ fn documents(_: &ArmaInstallation) -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn documents(installation: &ArmaInstallation) -> Vec<PathBuf> {
+pub(crate) fn documents(installation: &ArmaInstallation) -> Vec<PathBuf> {
     let user = installation
         .prefix_directory
         .join("pfx/drive_c/users/steamuser");

@@ -97,6 +97,7 @@ enum Jump {
     Addon(String),
     Group(String),
     Server(String),
+    Mission(String),
 }
 
 pub(super) struct Launch {
@@ -605,6 +606,24 @@ impl App {
                 }),
         );
         found.extend(
+            self.missions
+                .iter()
+                .filter(|mission| {
+                    hit(&mission.name)
+                        || mission.terrain.as_deref().is_some_and(hit)
+                        || mission.folder.as_deref().is_some_and(hit)
+                })
+                .take(30)
+                .map(|mission| {
+                    (
+                        Jump::Mission(mission.path_string()),
+                        "play",
+                        mission.name.clone(),
+                        format!("Eden Editor · {}", mission.menu_label()),
+                    )
+                }),
+        );
+        found.extend(
             self.catalog
                 .iter()
                 .filter(|addon| hit(addon_name(addon)) || hit(&addon.name))
@@ -778,6 +797,9 @@ impl App {
                 self.screen = Screen::Online;
                 self.select_server(Some(id));
             }
+            Jump::Mission(path) => {
+                self.select_mission(Some(path));
+            }
         }
         None
     }
@@ -811,9 +833,7 @@ impl App {
                     Some(Ok(())) => "Arma 3 is starting",
                     Some(Err(_)) => "Arma 3 did not start",
                 },
-                &self
-                    .server()
-                    .map_or_else(|| "To the main menu".into(), server_label),
+                &self.launch_target_subtitle(),
             );
             if let Some(Err(error)) = &launch.result {
                 let message = Rect::from_min_max(

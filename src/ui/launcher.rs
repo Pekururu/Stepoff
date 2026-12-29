@@ -118,6 +118,12 @@ const BEHAVIOR: &[Flag] = &[
         |s| s.launch_teamspeak_with_arma,
         |s| &mut s.launch_teamspeak_with_arma,
     ),
+    (
+        "Include MP missions",
+        "mpmissions",
+        |s| s.include_mp_missions,
+        |s| &mut s.include_mp_missions,
+    ),
 ];
 
 impl App {
@@ -178,14 +184,14 @@ impl App {
             Align::Min,
         );
 
-        kit::subheading(ui, rect(left, top + 166.0, 300.0, 18.0), "RUN PARAMETERS");
-        self.flags(ui, &FLAGS, pane, top + 192.0, 42.0);
+        kit::subheading(ui, rect(left, top + 162.0, 300.0, 18.0), "RUN PARAMETERS");
+        self.flags(ui, &FLAGS, pane, top + 186.0, 39.0);
         kit::subheading(
             ui,
-            rect(left, top + 494.0, 300.0, 18.0),
+            rect(left, top + 472.0, 300.0, 18.0),
             "LAUNCHER BEHAVIOR",
         );
-        self.flags(ui, BEHAVIOR, pane, top + 516.0, 34.0);
+        self.flags(ui, BEHAVIOR, pane, top + 494.0, 32.0);
         let note = rect(left + 30.0, pane.bottom() - 44.0, pane.width() - 70.0, 32.0);
         kit::dot(
             ui,
@@ -222,9 +228,14 @@ impl App {
                 true,
             ) {
                 let mut settings = self.options.settings.clone();
+                let before_mp = settings.include_mp_missions;
                 *write(&mut settings) = !value;
                 settings.keep_one_display_mode(&self.options.settings);
+                let mp_changed = settings.include_mp_missions != before_mp;
                 self.save_settings(settings);
+                if mp_changed {
+                    self.refresh_missions();
+                }
                 continue;
             }
             kit::text(

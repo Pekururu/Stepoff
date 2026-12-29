@@ -52,6 +52,8 @@ pub struct LauncherSettings {
     pub check_for_updates: bool,
     /// Linux only: automatically launch TeamSpeak 3 in Arma's prefix on Start Game.
     pub launch_teamspeak_with_arma: bool,
+    /// Scan `mpmissions` in addition to `missions` for the Launch Target Eden picker.
+    pub include_mp_missions: bool,
     pub player_profiles: Vec<String>,
     pub servers: Vec<SavedServer>,
     pub selected_server_id: Option<String>,
@@ -92,6 +94,7 @@ impl Default for LauncherSettings {
             check_repositories_on_start: false,
             check_for_updates: true,
             launch_teamspeak_with_arma: false,
+            include_mp_missions: true,
             player_profiles: Vec::new(),
             servers: Vec::new(),
             selected_server_id: None,
@@ -126,6 +129,7 @@ impl LauncherSettings {
             check_repositories_on_start: own.check_repositories_on_start,
             check_for_updates: own.check_for_updates,
             launch_teamspeak_with_arma: own.launch_teamspeak_with_arma,
+            include_mp_missions: own.include_mp_missions,
             player_profiles: own.player_profiles,
             servers: own.servers,
             selected_server_id: own.selected_server_id,
@@ -510,7 +514,7 @@ fn profile_name(path: &Path) -> Option<String> {
     decode_profile_name(encoded)
 }
 
-fn decode_profile_name(value: &str) -> Option<String> {
+pub(crate) fn decode_profile_name(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
