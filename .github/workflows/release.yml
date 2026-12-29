@@ -221,10 +221,11 @@ jobs:
           - **Updating from 0.2.0 or newer:** Start Stepoff and press **Update to ${VERSION}** at the bottom of the window. Your settings are kept.
           - **Fresh install:** Download \`stepoff-windows-x86_64-setup.exe\` below and run it (no admin rights required). Because the installer is unsigned, Windows may show a SmartScreen warning — choose **More info > Run anyway**.
 
-          ## Linux (Initial Release)
+          ## Linux
 
           Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / Steam Deck. Requires Arma 3 on Steam (launched once through Proton) and \`protontricks\` (native package or Flatpak).
 
+          - **Updating from 0.7.0 or newer:** Start Stepoff and press **Update to ${VERSION}** at the bottom of the window (works for both \`install.sh\` and AppImage installs; no \`sudo\` required).
           - **Quick install / update (one line, no \`sudo\` needed):**
             \`\`\`bash
             curl -fsSL https://raw.githubusercontent.com/Pekururu/Stepoff/main/install.sh | bash

@@ -1,3 +1,3 @@
-Eden Editor launch target: Pick servers or local missions from the bottom bar or Ctrl+K.
-Unified Settings modal: App behavior, Look & Feel, and Language in one place (Ctrl+,).
-Focused Launcher Options: Dedicated to Arma 3 executable, startup flags, and CLI preview.
+Swifty repositories: Sync Swifty repos with PBO delta patching alongside Arma3Sync.
+Mod checks & UX polish: Server mod check, readability & font scale, drag reordering.
+Linux updates & fixes: In-app updates on Linux, Win 11 profile fix, TS3 theme pack.
