@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>ping_2</title>
+  <path d="M4 19v-3 M9.3 19v-6" fill="none" stroke="#e8c252" stroke-width="2.4" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M14.7 19V9 M20 19V5" fill="none" stroke="#6d7172" stroke-width="2.4" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>

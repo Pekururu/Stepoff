@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>volume</title>
+  <path d="M11 5L6 9H2v6h4l5 4z" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M15.5 8.5a5 5 0 0 1 0 7 M19 5.5a9 9 0 0 1 0 13" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>

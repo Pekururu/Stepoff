@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>addon-collection</title>
+  <rect x="3" y="3" width="7.5" height="7.5" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linejoin="miter"/>
+  <rect x="13.5" y="3" width="7.5" height="7.5" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linejoin="miter"/>
+  <rect x="3" y="13.5" width="7.5" height="7.5" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linejoin="miter"/>
+  <rect x="13.5" y="13.5" width="7.5" height="7.5" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linejoin="miter"/>
+</svg>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>switch_advanced</title>
+  <path d="M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3" fill="none" stroke="#6d7172" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M2 14h4 M10 8h4 M18 16h4" fill="none" stroke="#e6e9e8" stroke-width="2.4" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>
