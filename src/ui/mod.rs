@@ -37,7 +37,7 @@ use crate::{
     server_query::{self, CompatibilityReport, ServerStatus},
     sources::{self, AddonSource, DiscoveredAddon},
     steam::ArmaInstallation,
-    updates::{self, Update},
+    updates::{self, PreparedUpdate, Update},
 };
 use kit::{Font, rect};
 
@@ -143,8 +143,8 @@ enum Event {
     LaunchChecked(CompatibilityReport),
     Launched(Result<(), String>),
     Update(Update),
-    /// The installer of the update, ready to run.
-    Updated(Result<PathBuf, String>),
+    /// The staged update, ready to apply and launch.
+    Updated(Result<PreparedUpdate, String>),
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
     Preset(presets::Event),
@@ -680,7 +680,7 @@ impl App {
                 Event::Update(update) => self.update = Some(update),
                 Event::Updated(result) => {
                     self.updating = false;
-                    if let Err(error) = result.and_then(|setup| self.run_setup(&setup)) {
+                    if let Err(error) = result.and_then(|mut setup| self.run_setup(&mut setup)) {
                         self.report(Err(format!("Stepoff was not updated: {error}")));
                     }
                 }
@@ -734,7 +734,7 @@ impl App {
     }
 
     fn start_update(&mut self, update: Update) {
-        if !cfg!(windows) {
+        if !update.can_install_in_app() {
             let page = egui::OpenUrl::new_tab(update.page);
             self.worker.context.open_url(page);
             return;
@@ -754,15 +754,13 @@ impl App {
         });
     }
 
-    /// Opens the installer and makes way for it.
-    fn run_setup(&self, setup: &Path) -> Result<(), String> {
+    /// Applies the staged update, starts the installer or updated binary, and closes this window.
+    fn run_setup(&self, setup: &mut PreparedUpdate) -> Result<(), String> {
         // Something may have started during the download.
         if let Some(blocker) = self.update_blocker() {
             return Err(blocker.to_lowercase());
         }
-        std::process::Command::new(setup)
-            .spawn()
-            .map_err(|error| error.to_string())?;
+        setup.launch()?;
         self.worker
             .context
             .send_viewport_cmd(ViewportCommand::Close);
@@ -1634,6 +1632,7 @@ impl App {
             } else {
                 format!("Update to {}", update.version)
             };
+            let can_install = update.can_install_in_app();
             let blocker = self.update_blocker();
             let button = kit::button(&label)
                 .primary()
@@ -1645,6 +1644,8 @@ impl App {
             }
             if let Some(blocker) = blocker {
                 button.on_hover_text(blocker);
+            } else if !can_install {
+                button.on_hover_text("Opens the GitHub release page (install folder is read-only)");
             }
         }
         if let Some(notice) = &self.notice {

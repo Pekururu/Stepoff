@@ -37,6 +37,7 @@ rustix = { version = "1", features = ["fs"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.32", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
+tar = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.32", default-features = false, features = ["accesskit", "wgpu"] }
