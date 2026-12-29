@@ -62,6 +62,12 @@ pub struct LauncherSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_port: Option<u16>,
     pub extra_arguments: Vec<String>,
+    /// Recently used Additional Parameters strings (newest first, max 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_extra_arguments: Vec<String>,
+    /// User-pinned Additional Parameters snippets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_extra_arguments: Vec<String>,
 }
 
 impl Default for LauncherSettings {
@@ -101,6 +107,8 @@ impl Default for LauncherSettings {
             server_address: None,
             server_port: None,
             extra_arguments: Vec::new(),
+            recent_extra_arguments: Vec::new(),
+            pinned_extra_arguments: Vec::new(),
         }
     }
 }
@@ -135,8 +143,44 @@ impl LauncherSettings {
             selected_server_id: own.selected_server_id,
             server_address: own.server_address,
             server_port: own.server_port,
+            recent_extra_arguments: own.recent_extra_arguments,
+            pinned_extra_arguments: own.pinned_extra_arguments,
             ..other.clone()
         }
+    }
+
+    /// Records a non-empty Additional Parameters snippet into recent history (max 8).
+    pub fn record_extra_arguments(&mut self, value: &str) {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.recent_extra_arguments.retain(|item| item != trimmed);
+        self.recent_extra_arguments.insert(0, trimmed.to_owned());
+        self.recent_extra_arguments.truncate(8);
+    }
+
+    /// Pins or unpins an Additional Parameters snippet.
+    pub fn toggle_pin_extra_arguments(&mut self, value: &str) {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(pos) = self
+            .pinned_extra_arguments
+            .iter()
+            .position(|item| item == trimmed)
+        {
+            self.pinned_extra_arguments.remove(pos);
+        } else {
+            self.pinned_extra_arguments.insert(0, trimmed.to_owned());
+        }
+    }
+
+    /// Removes a snippet from both recent and pinned lists.
+    pub fn remove_extra_arguments_entry(&mut self, value: &str) {
+        self.recent_extra_arguments.retain(|item| item != value);
+        self.pinned_extra_arguments.retain(|item| item != value);
     }
 }
 

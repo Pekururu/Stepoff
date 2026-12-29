@@ -106,25 +106,30 @@ enum Jump {
 
 pub(super) struct Launch {
     pub step: LaunchStep,
+    pub checking_server: bool,
+    pub warning: Option<crate::server_query::CompatibilityReport>,
     result: Option<Result<(), String>>,
     finished: f64,
 }
 
 impl Launch {
-    pub fn new() -> Self {
+    pub fn new(checking_server: bool) -> Self {
         Self {
             step: LaunchStep::Mods,
+            checking_server,
+            warning: None,
             result: None,
             finished: 0.0,
         }
     }
 
     pub fn finish(&mut self, result: Result<(), String>) {
+        self.checking_server = false;
         self.result = Some(result);
     }
 
     pub fn running(&self) -> bool {
-        self.result.is_none()
+        self.result.is_none() && self.warning.is_none()
     }
 }
 
@@ -882,7 +887,9 @@ impl App {
         }
         let failed = matches!(launch.result, Some(Err(_)));
         let started = matches!(launch.result, Some(Ok(())));
+        let has_warning = launch.warning.is_some();
         let mut close = false;
+        let mut launch_anyway = false;
         kit::modal(ctx, "launch", vec2(640.0, trail::SIZE.y), |ui, area| {
             let lit = if started {
                 trail::STEPS
@@ -894,14 +901,43 @@ impl App {
             side_title(
                 ui,
                 area,
-                match &launch.result {
-                    None => "Launching Arma 3",
-                    Some(Ok(())) => "Arma 3 is starting",
-                    Some(Err(_)) => "Arma 3 did not start",
+                if has_warning {
+                    "Mod mismatch detected"
+                } else {
+                    match &launch.result {
+                        None => "Launching Arma 3",
+                        Some(Ok(())) => "Arma 3 is starting",
+                        Some(Err(_)) => "Arma 3 did not start",
+                    }
                 },
                 &self.launch_target_subtitle(),
             );
-            if let Some(Err(error)) = &launch.result {
+            if let Some(report) = &launch.warning {
+                let message = Rect::from_min_max(
+                    pos2(left, area.top() + 118.0),
+                    pos2(area.right() - 32.0, area.bottom() - 80.0),
+                );
+                kit::scroll(ui, message, "launch-compat-warning", |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(report.summary())
+                                .font(Font::Semi.id(12.5))
+                                .color(kit::colors().danger),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(report.details_text())
+                                .font(Font::Regular.id(11.5))
+                                .color(kit::colors().text),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                });
+            } else if let Some(Err(error)) = &launch.result {
                 let message = Rect::from_min_max(
                     pos2(left, area.top() + 118.0),
                     pos2(area.right() - 32.0, area.bottom() - 80.0),
@@ -918,11 +954,15 @@ impl App {
                     );
                 });
             } else {
-                let mods = format!(
-                    "{} · {}",
-                    kit::count(self.modline.len(), "mod"),
-                    kit::bytes(self.total_size(&self.modline))
-                );
+                let mods = if launch.checking_server {
+                    "Checking server compatibility…".to_owned()
+                } else {
+                    format!(
+                        "{} · {}",
+                        kit::count(self.modline.len(), "mod"),
+                        kit::bytes(self.total_size(&self.modline))
+                    )
+                };
                 let steps = [
                     (LaunchStep::Mods, "Check mods", mods.as_str()),
                     (LaunchStep::Steam, "Get Steam ready", ""),
@@ -965,7 +1005,7 @@ impl App {
                     );
                     kit::text(
                         ui,
-                        kit::inset_right(row, 12.0, 150.0, 40.0),
+                        kit::inset_right(row, 12.0, 210.0, 40.0),
                         detail,
                         Font::Mono.id(11.0),
                         kit::colors().secondary,
@@ -973,17 +1013,39 @@ impl App {
                     );
                 }
             }
-            // Once the process is being created there is nothing safe to
-            // cancel, so the button only dismisses this window.
-            let label = if launch.running() { "Hide" } else { "Close" };
-            if kit::button(label)
-                .show(
-                    ui,
-                    rect(area.right() - 132.0, area.bottom() - 64.0, 100.0, 36.0),
-                )
-                .clicked()
-            {
-                close = true;
+            if has_warning {
+                if kit::button("Cancel")
+                    .show(
+                        ui,
+                        rect(area.right() - 280.0, area.bottom() - 64.0, 100.0, 36.0),
+                    )
+                    .clicked()
+                {
+                    close = true;
+                }
+                if kit::button("Launch Anyway")
+                    .primary()
+                    .show(
+                        ui,
+                        rect(area.right() - 172.0, area.bottom() - 64.0, 140.0, 36.0),
+                    )
+                    .clicked()
+                {
+                    launch_anyway = true;
+                }
+            } else {
+                // Once the process is being created there is nothing safe to
+                // cancel, so the button only dismisses this window.
+                let label = if launch.running() { "Hide" } else { "Close" };
+                if kit::button(label)
+                    .show(
+                        ui,
+                        rect(area.right() - 132.0, area.bottom() - 64.0, 100.0, 36.0),
+                    )
+                    .clicked()
+                {
+                    close = true;
+                }
             }
             if failed
                 && kit::button("Open log folder")
@@ -997,6 +1059,10 @@ impl App {
                 }
             }
         });
+        if launch_anyway {
+            self.launch_game(false);
+            return self.launch.take();
+        }
         (!close).then_some(launch)
     }
 }

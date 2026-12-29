@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     launcher_options::{self, SavedServer},
-    server_query::{self, ServerStatus},
+    server_query::{self, CompatibilityReport, ServerStatus},
 };
 
 #[derive(Clone, Copy)]
@@ -24,12 +24,30 @@ pub(super) struct State {
     selected: Option<String>,
     /// By `address:port`; `None` while the answer is on its way.
     statuses: HashMap<String, Option<Result<ServerStatus, String>>>,
+    /// By server ID; `None` while a mod compatibility check is in flight.
+    checks: HashMap<String, Option<CompatibilityReport>>,
     asked_repositories: bool,
 }
 
 impl State {
     pub fn set_status(&mut self, server: String, result: Result<ServerStatus, String>) {
         self.statuses.insert(server, Some(result));
+    }
+
+    pub fn set_compatibility(&mut self, server_id: String, report: CompatibilityReport) {
+        self.checks.insert(server_id, Some(report));
+    }
+
+    pub fn compatibility(&self, server_id: &str) -> Option<&Option<CompatibilityReport>> {
+        self.checks.get(server_id)
+    }
+
+    pub fn start_compatibility(&mut self, server_id: String) {
+        self.checks.insert(server_id, None);
+    }
+
+    pub fn clear_compatibility(&mut self) {
+        self.checks.clear();
     }
 }
 
@@ -222,42 +240,96 @@ impl App {
             kit::colors().text,
             Align::Min,
         );
-        kit::text(
-            ui,
-            rect(left, bottom, details.width() - 420.0, 36.0),
-            &format!(
-                "Address: {address}  ·  {} in the current load order",
-                kit::count(self.modline.len(), "addon")
+        let compat_state = self.online.compatibility(&server.id).cloned();
+        let checking_compat = matches!(compat_state, Some(None));
+        let (sub_text, sub_color, sub_tip) = match compat_state {
+            Some(None) => (
+                format!("Address: {address}  ·  Checking server mod compatibility…"),
+                kit::colors().accent,
+                None,
             ),
-            Font::Regular.id(12.0),
-            kit::colors().secondary,
-            Align::Min,
-        );
+            Some(Some(report)) => {
+                let color = if report.has_issues() {
+                    kit::colors().danger
+                } else if report.query_error.is_some() {
+                    kit::colors().muted
+                } else {
+                    kit::colors().accent
+                };
+                let tip = report.details_text();
+                (
+                    format!("Address: {address}  ·  {}", report.summary()),
+                    color,
+                    (!tip.is_empty()).then_some(tip),
+                )
+            }
+            None => (
+                format!(
+                    "Address: {address}  ·  {} in the current load order",
+                    kit::count(self.modline.len(), "addon")
+                ),
+                kit::colors().secondary,
+                None,
+            ),
+        };
         let is_active_target =
             self.selection.selected_server_id.as_deref() == Some(server.id.as_str());
-        if kit::button("Copy Address")
-            .show(
-                ui,
-                rect(
-                    details.right() - if is_active_target { 166.0 } else { 328.0 },
-                    bottom,
-                    146.0,
-                    36.0,
-                ),
+        let right_controls_width = if is_active_target { 312.0 } else { 474.0 };
+        let sub_rect = rect(
+            left,
+            bottom,
+            details.width() - right_controls_width - 36.0,
+            36.0,
+        );
+        kit::text(
+            ui,
+            sub_rect,
+            &sub_text,
+            Font::Regular.id(12.0),
+            sub_color,
+            Align::Min,
+        );
+        if let Some(tip) = sub_tip {
+            ui.interact(
+                sub_rect,
+                ui.id().with(("compat-tip", &server.id)),
+                Sense::hover(),
             )
-            .clicked()
-        {
+            .on_hover_text(tip);
+        }
+
+        let mut btn_right = details.right() - 20.0;
+        if !is_active_target {
+            let target_btn = rect(btn_right - 150.0, bottom, 150.0, 36.0);
+            if kit::button("Set as Target")
+                .show(ui, target_btn)
+                .on_hover_text("Select this server in the bottom bar Launch Target")
+                .clicked()
+            {
+                self.select_server(Some(server.id.clone()));
+                self.report(Ok(format!("Launch target set to {}", server.name)));
+            }
+            btn_right = target_btn.left() - 12.0;
+        }
+        let copy_btn = rect(btn_right - 134.0, bottom, 134.0, 36.0);
+        if kit::button("Copy Address").show(ui, copy_btn).clicked() {
             ui.ctx().copy_text(address);
             self.report(Ok("Server address copied".into()));
         }
-        if !is_active_target
-            && kit::button("Set as Target")
-                .show(ui, rect(details.right() - 170.0, bottom, 150.0, 36.0))
-                .on_hover_text("Select this server in the bottom bar Launch Target")
-                .clicked()
+        btn_right = copy_btn.left() - 12.0;
+        let check_btn = rect(btn_right - 132.0, bottom, 132.0, 36.0);
+        if kit::button(if checking_compat {
+            "Checking…"
+        } else {
+            "Check Mods"
+        })
+        .icon("modsets-check")
+        .enabled(!checking_compat)
+        .show(ui, check_btn)
+        .on_hover_text("Compare active load order against this server's required mods and pending repo updates")
+        .clicked()
         {
-            self.select_server(Some(server.id.clone()));
-            self.report(Ok(format!("Launch target set to {}", server.name)));
+            self.check_server_compatibility(&server);
         }
     }
 

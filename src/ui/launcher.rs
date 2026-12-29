@@ -232,9 +232,21 @@ impl App {
                 value,
                 true,
             );
+            let arg_width = kit::text(
+                ui,
+                row,
+                argument,
+                Font::Mono.id(10.0),
+                kit::colors().muted,
+                Align::Max,
+            );
+            let label_right = (row.right() - arg_width - 8.0).max(row.left() + 40.0);
             kit::text(
                 ui,
-                Rect::from_min_max(pos2(row.left() + 22.0, row.top()), row.max),
+                Rect::from_min_max(
+                    pos2(row.left() + 22.0, row.top()),
+                    pos2(label_right, row.bottom()),
+                ),
                 label,
                 Font::Medium.id(12.0),
                 if value {
@@ -243,14 +255,6 @@ impl App {
                     kit::colors().secondary
                 },
                 Align::Min,
-            );
-            kit::text(
-                ui,
-                row,
-                argument,
-                Font::Mono.id(10.0),
-                kit::colors().muted,
-                Align::Max,
             );
             ui.interact(
                 row,
@@ -390,21 +394,130 @@ impl App {
                 Some("Caution: -mod= and BattlEye flags are managed by Stepoff and cannot be overridden here."),
             );
         });
+        let input_width = width - 40.0;
         let response = kit::input(
             ui,
-            rect(left, top + 432.0, width, 36.0),
+            rect(left, top + 432.0, input_width, 36.0),
             "Additional Parameters",
             &mut self.extra_arguments,
             "-debug -cfg=…",
             true,
         );
-        if response.lost_focus() {
+        let history_btn = kit::icon_button("chevron-down", "Parameter history")
+            .show(ui, rect(left + input_width + 6.0, top + 432.0, 34.0, 36.0))
+            .on_hover_text("Recent and pinned parameter presets");
+        let mut apply_snippet: Option<String> = None;
+        let mut pin_toggle: Option<String> = None;
+        let mut remove_snippet: Option<String> = None;
+        let current_trimmed = self.extra_arguments.trim().to_owned();
+        let pinned = self.options.settings.pinned_extra_arguments.clone();
+        let recent: Vec<String> = self
+            .options
+            .settings
+            .recent_extra_arguments
+            .iter()
+            .filter(|item| !pinned.contains(*item))
+            .cloned()
+            .collect();
+        let menu_width = width.clamp(280.0, 440.0);
+        egui::Popup::menu(&history_btn)
+            .width(menu_width)
+            .show(|ui| {
+                ui.set_min_width(menu_width);
+                if !current_trimmed.is_empty() {
+                    let is_pinned = pinned.contains(&current_trimmed);
+                    ui.horizontal(|ui| {
+                        let pin_label = if is_pinned {
+                            "Unpin current"
+                        } else {
+                            "Pin current"
+                        };
+                        if ui.button(pin_label).clicked() {
+                            pin_toggle = Some(current_trimmed.clone());
+                        }
+                        if ui.button("Clear field").clicked() {
+                            apply_snippet = Some(String::new());
+                        }
+                    });
+                    ui.separator();
+                }
+                if !pinned.is_empty() {
+                    ui.weak("PINNED");
+                    for item in &pinned {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(current_trimmed == *item, item)
+                                .clicked()
+                            {
+                                apply_snippet = Some(item.clone());
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("×").on_hover_text("Remove").clicked() {
+                                    remove_snippet = Some(item.clone());
+                                }
+                                if ui.small_button("Unpin").clicked() {
+                                    pin_toggle = Some(item.clone());
+                                }
+                            });
+                        });
+                    }
+                }
+                if !recent.is_empty() {
+                    if !pinned.is_empty() {
+                        ui.separator();
+                    }
+                    ui.weak("RECENT");
+                    for item in &recent {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(current_trimmed == *item, item)
+                                .clicked()
+                            {
+                                apply_snippet = Some(item.clone());
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("×").on_hover_text("Remove").clicked() {
+                                    remove_snippet = Some(item.clone());
+                                }
+                                if ui.small_button("Pin").clicked() {
+                                    pin_toggle = Some(item.clone());
+                                }
+                            });
+                        });
+                    }
+                }
+                if pinned.is_empty() && recent.is_empty() {
+                    ui.weak("No saved or recent parameters yet.");
+                }
+            });
+
+        if let Some(snippet) = apply_snippet {
+            self.extra_arguments = snippet.clone();
+            let arguments = split_arguments(&snippet);
+            let next = updated_settings.get_or_insert_with(|| self.options.settings.clone());
+            next.extra_arguments = arguments;
+            if !snippet.trim().is_empty() {
+                next.record_extra_arguments(&snippet);
+            }
+        } else if response.lost_focus() {
             let arguments = split_arguments(&self.extra_arguments);
             if arguments != self.options.settings.extra_arguments {
-                updated_settings
-                    .get_or_insert_with(|| self.options.settings.clone())
-                    .extra_arguments = arguments;
+                let next = updated_settings.get_or_insert_with(|| self.options.settings.clone());
+                next.extra_arguments = arguments;
+                next.record_extra_arguments(&self.extra_arguments);
             }
+        }
+        if let Some(item) = pin_toggle {
+            let next = updated_settings.get_or_insert_with(|| self.options.settings.clone());
+            next.toggle_pin_extra_arguments(&item);
+            if !item.trim().is_empty() {
+                next.record_extra_arguments(&item);
+            }
+        }
+        if let Some(item) = remove_snippet {
+            updated_settings
+                .get_or_insert_with(|| self.options.settings.clone())
+                .remove_extra_arguments_entry(&item);
         }
         if let Some(settings) = updated_settings {
             self.save_settings(settings);

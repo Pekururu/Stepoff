@@ -44,8 +44,8 @@ impl Colors {
             surface: shade(0.06),
             input: shade(0.125),
             border: shade(0.23),
-            muted: shade(0.565),
-            secondary: shade(0.74),
+            muted: shade(0.67),
+            secondary: shade(0.82),
             text: color(base.text),
             accent: color(base.accent),
             on_accent: color(on_accent),
@@ -61,10 +61,16 @@ impl Colors {
 
 thread_local! {
     static COLORS: Cell<Colors> = Cell::new(Colors::new(&look::Colors::default()));
+    static FONT_SCALE: Cell<f32> = const { Cell::new(1.0) };
+    static ACTIVE_FONT: Cell<look::UiFont> = const { Cell::new(look::UiFont::Inter) };
 }
 
 pub fn colors() -> Colors {
     COLORS.get()
+}
+
+pub fn font_scale() -> f32 {
+    FONT_SCALE.get()
 }
 
 pub fn color([red, green, blue]: look::Rgb) -> Color32 {
@@ -91,47 +97,152 @@ impl Font {
             Self::Bold => FontFamily::Name("bold".into()),
             Self::Mono => FontFamily::Monospace,
         };
-        FontId::new(size, family)
+        FontId::new((size * font_scale()).clamp(8.5, 36.0), family)
     }
 }
 
-pub fn install(ctx: &egui::Context) {
-    egui_extras::install_image_loaders(ctx);
-
+fn font_definitions(ui_font: look::UiFont) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::empty();
-    for (name, family, bytes) in [
+    let bundled = [
         (
             "inter",
-            FontFamily::Proportional,
             &include_bytes!("../../assets/fonts/Inter-Regular.ttf")[..],
         ),
         (
             "inter-medium",
-            FontFamily::Name("medium".into()),
             include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
         ),
         (
             "inter-semi",
-            FontFamily::Name("semi".into()),
             include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
         ),
         (
             "inter-bold",
-            FontFamily::Name("bold".into()),
             include_bytes!("../../assets/fonts/Inter-Bold.ttf"),
         ),
         (
             "mono",
-            FontFamily::Monospace,
             include_bytes!("../../assets/fonts/LiberationMono-Regular.ttf"),
         ),
-    ] {
+    ];
+    for (name, bytes) in bundled {
         fonts
             .font_data
             .insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
-        fonts.families.insert(family, vec![name.to_owned()]);
     }
-    ctx.set_fonts(fonts);
+    fonts
+        .families
+        .insert(FontFamily::Monospace, vec!["mono".into()]);
+
+    match ui_font {
+        look::UiFont::Inter => {
+            for (family, name) in [
+                (FontFamily::Proportional, "inter"),
+                (FontFamily::Name("medium".into()), "inter-medium"),
+                (FontFamily::Name("semi".into()), "inter-semi"),
+                (FontFamily::Name("bold".into()), "inter-bold"),
+            ] {
+                fonts.families.insert(family, vec![name.into()]);
+            }
+        }
+        look::UiFont::Mono => {
+            for family in [
+                FontFamily::Proportional,
+                FontFamily::Name("medium".into()),
+                FontFamily::Name("semi".into()),
+                FontFamily::Name("bold".into()),
+            ] {
+                fonts
+                    .families
+                    .insert(family, vec!["mono".into(), "inter".into()]);
+            }
+        }
+        look::UiFont::System => {
+            let (regular, bold) = load_system_ui_fonts();
+            if let Some(bytes) = regular {
+                fonts.font_data.insert(
+                    "sys-regular".into(),
+                    Arc::new(egui::FontData::from_owned(bytes)),
+                );
+            }
+            if let Some(bytes) = bold {
+                fonts.font_data.insert(
+                    "sys-bold".into(),
+                    Arc::new(egui::FontData::from_owned(bytes)),
+                );
+            }
+            let has_reg = fonts.font_data.contains_key("sys-regular");
+            let has_bold = fonts.font_data.contains_key("sys-bold");
+            let reg_chain = if has_reg {
+                vec!["sys-regular".into(), "inter".into()]
+            } else {
+                vec!["inter".into()]
+            };
+            let bold_chain = if has_bold {
+                vec!["sys-bold".into(), "inter-bold".into()]
+            } else {
+                reg_chain.clone()
+            };
+            fonts
+                .families
+                .insert(FontFamily::Proportional, reg_chain.clone());
+            fonts
+                .families
+                .insert(FontFamily::Name("medium".into()), reg_chain);
+            fonts
+                .families
+                .insert(FontFamily::Name("semi".into()), bold_chain.clone());
+            fonts
+                .families
+                .insert(FontFamily::Name("bold".into()), bold_chain);
+        }
+    }
+    fonts
+}
+
+fn load_system_ui_fonts() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    #[cfg(windows)]
+    let (regular_candidates, bold_candidates): (&[&str], &[&str]) = (
+        &[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ],
+        &[
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\seguisb.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+        ],
+    );
+    #[cfg(not(windows))]
+    let (regular_candidates, bold_candidates): (&[&str], &[&str]) = (
+        &[
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+        ],
+        &[
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+        ],
+    );
+    let read_first = |list: &[&str]| list.iter().find_map(|path| std::fs::read(path).ok());
+    (read_first(regular_candidates), read_first(bold_candidates))
+}
+
+pub fn install(ctx: &egui::Context) {
+    egui_extras::install_image_loaders(ctx);
+    ctx.set_fonts(font_definitions(look::UiFont::Inter));
+    ACTIVE_FONT.set(look::UiFont::Inter);
+    FONT_SCALE.set(1.0);
 
     let mut style = egui::Style::default();
     style.interaction.selectable_labels = false;
@@ -141,20 +252,38 @@ pub fn install(ctx: &egui::Context) {
     for (text, font) in [
         (egui::TextStyle::Body, Font::Regular.id(12.0)),
         (egui::TextStyle::Button, Font::Medium.id(12.0)),
-        (egui::TextStyle::Small, Font::Regular.id(10.5)),
+        (egui::TextStyle::Small, Font::Regular.id(11.0)),
         (egui::TextStyle::Monospace, Font::Mono.id(11.0)),
     ] {
         style.text_styles.insert(text, font);
     }
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_style(style);
-    apply(ctx, &look::Colors::default());
+    apply_look(ctx, &look::Look::default());
+}
+
+/// Applies palette colours, text scale, and UI font family across the interface.
+pub fn apply_look(ctx: &egui::Context, look: &look::Look) {
+    FONT_SCALE.set(look.font_scale.factor());
+    if ACTIVE_FONT.get() != look.ui_font {
+        ctx.set_fonts(font_definitions(look.ui_font));
+        ACTIVE_FONT.set(look.ui_font);
+    }
+    apply(ctx, &look.colors());
 }
 
 /// Colours everything from here on.
 pub fn apply(ctx: &egui::Context, base: &look::Colors) {
     COLORS.set(Colors::new(base));
     let mut style = (*ctx.style()).clone();
+    for (text, font) in [
+        (egui::TextStyle::Body, Font::Regular.id(12.0)),
+        (egui::TextStyle::Button, Font::Medium.id(12.0)),
+        (egui::TextStyle::Small, Font::Regular.id(11.0)),
+        (egui::TextStyle::Monospace, Font::Mono.id(11.0)),
+    ] {
+        style.text_styles.insert(text, font);
+    }
     let visuals = &mut style.visuals;
     *visuals = egui::Visuals::dark();
     visuals.panel_fill = colors().canvas;
@@ -203,6 +332,7 @@ macro_rules! icons {
 static ICONS: LazyLock<HashMap<&'static str, Arc<[u8]>>> = LazyLock::new(|| {
     let hex = regex::Regex::new("#[0-9a-f]{6}").expect("valid colour regex");
     icons![
+        "arma3sync",
         "arrow-down",
         "arrow-top",
         "arrow-up",
@@ -228,6 +358,7 @@ static ICONS: LazyLock<HashMap<&'static str, Arc<[u8]>>> = LazyLock::new(|| {
         "search",
         "server",
         "settings",
+        "swifty",
         "terminal",
         "tools-wrench",
         "trash",
@@ -362,10 +493,10 @@ pub fn caption(ui: &Ui, rect: Rect, value: &str, align: Align) {
         ui,
         rect,
         &value.to_uppercase(),
-        Font::Medium.id(10.0),
-        colors().muted,
+        Font::Medium.id(11.0),
+        colors().secondary,
         align,
-        0.6,
+        0.5,
     );
 }
 
@@ -374,10 +505,10 @@ pub fn column(ui: &Ui, rect: Rect, value: &str, align: Align) {
         ui,
         rect,
         value,
-        Font::Semi.id(9.5),
-        colors().muted,
+        Font::Semi.id(10.5),
+        colors().secondary,
         align,
-        0.7,
+        0.6,
     );
 }
 
@@ -386,10 +517,10 @@ pub fn heading(ui: &Ui, rect: Rect, value: &str) {
         ui,
         rect,
         value,
-        Font::Semi.id(11.0),
+        Font::Semi.id(11.5),
         colors().text,
         Align::Min,
-        0.8,
+        0.7,
     );
 }
 
@@ -398,10 +529,10 @@ pub fn subheading(ui: &Ui, rect: Rect, value: &str) {
         ui,
         rect,
         value,
-        Font::Semi.id(10.0),
-        colors().muted,
+        Font::Semi.id(11.0),
+        colors().secondary,
         Align::Min,
-        0.8,
+        0.7,
     );
 }
 
