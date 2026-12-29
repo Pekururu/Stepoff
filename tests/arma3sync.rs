@@ -43,17 +43,16 @@ fn imports_both_versions() {
             report.added,
             [
                 "1 addon folder",
-                "2 repositories",
+                "3 repositories",
                 "2 servers",
                 "3 addon groups",
                 "2 profiles"
             ],
             "{version}"
         );
-        // Over HTTP it cannot sync; `-mod=` belongs to the addon groups.
-        assert_eq!(report.notes.len(), 2, "{:?}", report.notes);
-        assert!(report.notes[0].contains("Example HTTP: Stepoff cannot sync over HTTP"));
-        assert!(report.notes[1].contains("-mod=evil"));
+        // `-mod=` belongs to the addon groups and is filtered from extra args.
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+        assert!(report.notes[0].contains("-mod=evil"));
 
         let repositories = repository_store::list().unwrap();
         assert_eq!(
@@ -66,6 +65,10 @@ fn imports_both_versions() {
         );
         assert_eq!(
             repositories[1].autoconfig_url,
+            "http://example.invalid/repo/.a3s/autoconfig"
+        );
+        assert_eq!(
+            repositories[2].autoconfig_url,
             "https://example.invalid/repo/.a3s/autoconfig"
         );
 
