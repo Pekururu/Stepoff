@@ -16,6 +16,41 @@ pub struct SavedServer {
     /// Optional `ts3server://...` URI to auto-connect TeamSpeak 3 when joining.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teamspeak_url: Option<String>,
+    /// Server-side or optional mods ignored for this server's compatibility checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_mods: Vec<String>,
+}
+
+impl SavedServer {
+    /// Adds `mod_name` to this server's ignore list if not already present.
+    pub fn ignore_mod(&mut self, mod_name: &str) -> bool {
+        let trimmed = mod_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let key = crate::server_query::normalize_mod_name(trimmed);
+        let exists = self.ignored_mods.iter().any(|existing| {
+            existing.eq_ignore_ascii_case(trimmed)
+                || (!key.is_empty() && crate::server_query::normalize_mod_name(existing) == key)
+        });
+        if exists {
+            return false;
+        }
+        self.ignored_mods.push(trimmed.to_owned());
+        true
+    }
+
+    /// Removes `mod_name` from this server's ignore list if present.
+    pub fn unignore_mod(&mut self, mod_name: &str) -> bool {
+        let trimmed = mod_name.trim();
+        let key = crate::server_query::normalize_mod_name(trimmed);
+        let before = self.ignored_mods.len();
+        self.ignored_mods.retain(|existing| {
+            !existing.eq_ignore_ascii_case(trimmed)
+                && (key.is_empty() || crate::server_query::normalize_mod_name(existing) != key)
+        });
+        self.ignored_mods.len() != before
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -278,6 +313,7 @@ pub(crate) fn load() -> Result<LauncherSettings, String> {
             port: settings.server_port.take().unwrap_or(2302),
             password: None,
             teamspeak_url: None,
+            ignored_mods: Vec::new(),
         });
         settings.selected_server_id = Some("imported-server".into());
     }
@@ -494,6 +530,17 @@ fn validate(settings: &LauncherSettings) -> Result<(), String> {
         }
         if let Some(ts) = server.teamspeak_url.as_deref() {
             normalize_teamspeak_url(ts)?;
+        }
+        for ignored in &server.ignored_mods {
+            if ignored.trim().is_empty()
+                || ignored.chars().count() > 128
+                || ignored.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "invalid ignored mod name for server {}",
+                    server.name
+                ));
+            }
         }
     }
     if settings
@@ -870,11 +917,48 @@ port = 2302
                 port: 2302,
                 password: None,
                 teamspeak_url: None,
+                ignored_mods: Vec::new(),
             }],
             selected_server_id: Some("unit".into()),
             ..Default::default()
         };
         let args = arguments(&settings);
         assert!(!args.iter().any(|arg| arg.starts_with("-connect=")));
+    }
+
+    #[test]
+    fn saved_server_ignored_mods_dedup_persist_and_validate() {
+        let mut server = SavedServer {
+            id: "lowtac".into(),
+            name: "Lowtac".into(),
+            address: "games.example.org".into(),
+            port: 2302,
+            password: None,
+            teamspeak_url: None,
+            ignored_mods: Vec::new(),
+        };
+        assert!(server.ignore_mod("OCAP"));
+        assert!(!server.ignore_mod("ocap"));
+        assert!(!server.ignore_mod("@OCAP"));
+        assert!(server.ignore_mod("Deformer"));
+        assert_eq!(server.ignored_mods, vec!["OCAP", "Deformer"]);
+
+        let settings = LauncherSettings {
+            servers: vec![server.clone()],
+            ..Default::default()
+        };
+        validate(&settings).unwrap();
+        let encoded = toml::to_string_pretty(&settings).unwrap();
+        assert!(encoded.contains("ignoredMods"));
+        let decoded: LauncherSettings = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.servers[0].ignored_mods, vec!["OCAP", "Deformer"]);
+
+        assert!(server.unignore_mod("@ocap"));
+        assert_eq!(server.ignored_mods, vec!["Deformer"]);
+
+        // Control characters in ignoredMods are rejected.
+        let mut bad = settings;
+        bad.servers[0].ignored_mods.push("bad\nmod".into());
+        assert!(validate(&bad).is_err());
     }
 }

@@ -158,6 +158,7 @@ pub fn import_unit_bundle(
             port: server.port,
             password: None,
             teamspeak_url: server.teamspeak_url.clone(),
+            ignored_mods: Vec::new(),
         };
         let mut next = settings.clone();
         next.servers.push(candidate);

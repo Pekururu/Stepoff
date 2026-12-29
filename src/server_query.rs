@@ -51,6 +51,81 @@ pub struct ServerMod {
 }
 
 impl ServerMod {
+    /// Compact label for inline chips (e.g., `OCAP`, `Deformer`, `@ace`).
+    pub fn short_name(&self) -> String {
+        let trimmed = self.name.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_owned()
+        } else if self.dlc {
+            format!("Creator DLC ({})", self.steam_id)
+        } else if self.steam_id > 0 {
+            format!("Workshop {}", self.steam_id)
+        } else {
+            "Unknown mod".into()
+        }
+    }
+
+    /// Detailed label including Workshop ID / AppID when available.
+    pub fn display_label(&self) -> String {
+        let trimmed = self.name.trim();
+        if !trimmed.is_empty() {
+            if self.steam_id > 0 && !self.dlc {
+                format!("{trimmed} (Workshop {})", self.steam_id)
+            } else {
+                trimmed.to_owned()
+            }
+        } else if self.dlc {
+            format!("Creator DLC (AppID {})", self.steam_id)
+        } else if self.steam_id > 0 {
+            format!("Workshop Mod {}", self.steam_id)
+        } else {
+            "Unknown mod".into()
+        }
+    }
+
+    /// Stable, human-readable identifier stored in a server's `ignoredMods` list.
+    pub fn ignore_key(&self) -> String {
+        self.short_name()
+    }
+
+    /// Returns `true` if this server mod matches any entry in `ignored_mods`.
+    pub fn matches_ignored(&self, ignored_mods: &[String]) -> bool {
+        if ignored_mods.is_empty() {
+            return false;
+        }
+        let short = self.short_name();
+        let display = self.display_label();
+        let norm_name = normalize_mod_name(&self.name);
+        let norm_short = normalize_mod_name(&short);
+        ignored_mods.iter().any(|entry| {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                return false;
+            }
+            if entry.eq_ignore_ascii_case(&short) || entry.eq_ignore_ascii_case(&display) {
+                return true;
+            }
+            let norm_entry = normalize_mod_name(entry);
+            if !norm_entry.is_empty()
+                && ((!norm_name.is_empty() && norm_entry == norm_name)
+                    || (!norm_short.is_empty() && norm_entry == norm_short))
+            {
+                return true;
+            }
+            if self.steam_id > 0 {
+                let id_str = self.steam_id.to_string();
+                if entry == id_str
+                    || entry.eq_ignore_ascii_case(&format!("workshop:{id_str}"))
+                    || entry.eq_ignore_ascii_case(&format!("workshop {id_str}"))
+                    || entry.eq_ignore_ascii_case(&format!("workshop mod {id_str}"))
+                {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
     pub fn web_url(&self) -> Option<String> {
         if self.steam_id == 0 {
             return None;
@@ -82,6 +157,7 @@ pub struct CompatibilityReport {
     pub total_server_mods: usize,
     pub missing_mods: Vec<String>,
     pub missing_entries: Vec<ServerMod>,
+    pub ignored_mods: Vec<String>,
     pub extra_mods: Vec<String>,
     pub server_mods: Vec<ServerMod>,
     pub pending_repo_updates: Vec<String>,
@@ -131,14 +207,27 @@ impl CompatibilityReport {
         if self.total_server_mods == 0 {
             return "Compatible · vanilla server (no required mods reported)".into();
         }
+        let ignored_count = self.ignored_mods.len();
+        let required_mods = self.total_server_mods.saturating_sub(ignored_count);
+        let ignored_note = if ignored_count > 0 {
+            format!(" ({ignored_count} ignored)")
+        } else {
+            String::new()
+        };
         let suffix = if self.truncated {
             " (server list truncated)"
         } else {
             ""
         };
+        if required_mods == 0 && ignored_count > 0 {
+            return format!(
+                "Compatible · {ignored_count} ignored server {}{suffix}",
+                if ignored_count == 1 { "mod" } else { "mods" }
+            );
+        }
         format!(
-            "Compatible · {}/{} server mods matched{suffix}",
-            self.matched_mods, self.total_server_mods
+            "Compatible · {}/{} server mods matched{ignored_note}{suffix}",
+            self.matched_mods, required_mods
         )
     }
 
@@ -175,6 +264,18 @@ impl CompatibilityReport {
             ));
             for repo in &self.pending_repo_updates {
                 lines.push(format!("  • {repo}"));
+            }
+        }
+        if !self.ignored_mods.is_empty() {
+            lines.push(format!(
+                "Ignored server mods ({}):",
+                self.ignored_mods.len()
+            ));
+            for item in self.ignored_mods.iter().take(12) {
+                lines.push(format!("  • {item}"));
+            }
+            if self.ignored_mods.len() > 12 {
+                lines.push(format!("  • …and {} more", self.ignored_mods.len() - 12));
             }
         }
         if self.truncated {
@@ -372,6 +473,25 @@ pub fn compare_mods(
     active_dlc_app_ids: &[u32],
     pending_repo_updates: Vec<String>,
 ) -> CompatibilityReport {
+    compare_mods_with_ignored(
+        rules,
+        active_addons,
+        active_dlc_app_ids,
+        pending_repo_updates,
+        &[],
+    )
+}
+
+/// Compares a server's `A2S_RULES` mod list against the active load order,
+/// skipping any missing server mods listed in `ignored_mods` (e.g. server-side
+/// only or optional mods).
+pub fn compare_mods_with_ignored(
+    rules: Result<&ServerRules, &str>,
+    active_addons: &[&DiscoveredAddon],
+    active_dlc_app_ids: &[u32],
+    pending_repo_updates: Vec<String>,
+    ignored_mods: &[String],
+) -> CompatibilityReport {
     let rules = match rules {
         Ok(rules) => rules,
         Err(error) => {
@@ -416,6 +536,7 @@ pub fn compare_mods(
     let mut matched = 0usize;
     let mut missing = Vec::new();
     let mut missing_entries = Vec::new();
+    let mut ignored = Vec::new();
     for server_mod in &rules.mods {
         let present = if server_mod.dlc {
             u32::try_from(server_mod.steam_id).is_ok_and(|app_id| active_dlcs.contains(&app_id))
@@ -428,25 +549,10 @@ pub fn compare_mods(
         };
         if present {
             matched += 1;
+        } else if server_mod.matches_ignored(ignored_mods) {
+            ignored.push(server_mod.short_name());
         } else {
-            let label = if !server_mod.name.trim().is_empty() {
-                if server_mod.steam_id > 0 && !server_mod.dlc {
-                    format!(
-                        "{} (Workshop {})",
-                        server_mod.name.trim(),
-                        server_mod.steam_id
-                    )
-                } else {
-                    server_mod.name.trim().to_owned()
-                }
-            } else if server_mod.dlc {
-                format!("Creator DLC (AppID {})", server_mod.steam_id)
-            } else if server_mod.steam_id > 0 {
-                format!("Workshop Mod {}", server_mod.steam_id)
-            } else {
-                "Unknown mod".into()
-            };
-            missing.push(label);
+            missing.push(server_mod.display_label());
             missing_entries.push(server_mod.clone());
         }
     }
@@ -476,6 +582,7 @@ pub fn compare_mods(
         total_server_mods: rules.mods.len(),
         missing_mods: missing,
         missing_entries,
+        ignored_mods: ignored,
         extra_mods,
         server_mods: rules.mods.clone(),
         pending_repo_updates,
@@ -484,7 +591,7 @@ pub fn compare_mods(
     }
 }
 
-fn normalize_mod_name(value: &str) -> String {
+pub(crate) fn normalize_mod_name(value: &str) -> String {
     value.trim().trim_start_matches('@').to_ascii_lowercase()
 }
 
@@ -899,5 +1006,66 @@ mod tests {
         let report = compare_mods(Ok(&rules), &[&cba, &dev], &[], Vec::new());
         assert_eq!(report.extra_mods, vec!["@LocalDev"]);
         assert!(report.has_issues());
+    }
+
+    #[test]
+    fn ignored_server_mods_return_clean_compatible_report() {
+        let rules = ServerRules {
+            mods: vec![
+                ServerMod {
+                    name: "CBA_A3".into(),
+                    steam_id: 450_814_997,
+                    dlc: false,
+                },
+                ServerMod {
+                    name: "OCAP".into(),
+                    steam_id: 0,
+                    dlc: false,
+                },
+                ServerMod {
+                    name: "@Deformer".into(),
+                    steam_id: 2_822_758_266,
+                    dlc: false,
+                },
+            ],
+            truncated: false,
+        };
+        let cba = DiscoveredAddon {
+            id: "path:/mods/@CBA_A3".into(),
+            name: "CBA_A3".into(),
+            folder: "@CBA_A3".into(),
+            subfolder: String::new(),
+            path: "/mods/@CBA_A3".into(),
+            source_kind: SourceKind::Custom,
+            source_id: "s".into(),
+            workshop_id: Some(450_814_997),
+            is_repository: false,
+        };
+
+        // Ignoring only OCAP leaves Deformer missing.
+        let partial =
+            compare_mods_with_ignored(Ok(&rules), &[&cba], &[], Vec::new(), &["ocap".into()]);
+        assert_eq!(partial.missing_entries.len(), 1);
+        assert_eq!(partial.missing_entries[0].short_name(), "@Deformer");
+        assert_eq!(partial.ignored_mods, vec!["OCAP"]);
+        assert!(partial.has_issues());
+        assert_eq!(partial.summary(), "Missing 1 server mod");
+
+        // Ignoring both (case/prefix insensitive) returns a clean compatible state.
+        let clean = compare_mods_with_ignored(
+            Ok(&rules),
+            &[&cba],
+            &[],
+            Vec::new(),
+            &["OCAP".into(), "deformer".into()],
+        );
+        assert!(!clean.has_issues());
+        assert!(clean.missing_entries.is_empty());
+        assert_eq!(clean.ignored_mods, vec!["OCAP", "@Deformer"]);
+        assert_eq!(
+            clean.summary(),
+            "Compatible · 1/1 server mods matched (2 ignored)"
+        );
+        assert!(clean.details_text().contains("Ignored server mods (2):"));
     }
 }

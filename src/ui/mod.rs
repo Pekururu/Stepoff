@@ -173,9 +173,16 @@ impl Worker {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Warning,
+    Error,
+}
+
 struct Notice {
     message: String,
-    error: bool,
+    kind: NoticeKind,
     since: Instant,
 }
 
@@ -391,10 +398,22 @@ impl App {
     }
 
     fn report(&mut self, result: Result<String, String>) {
-        let error = result.is_err();
+        let kind = if result.is_err() {
+            NoticeKind::Error
+        } else {
+            NoticeKind::Info
+        };
         self.notice = Some(Notice {
             message: result.unwrap_or_else(|error| error),
-            error,
+            kind,
+            since: Instant::now(),
+        });
+    }
+
+    fn report_warning(&mut self, message: String) {
+        self.notice = Some(Notice {
+            message,
+            kind: NoticeKind::Warning,
             since: Instant::now(),
         });
     }
@@ -773,11 +792,11 @@ impl App {
                     let message = report.summary();
                     let has_issues = report.has_issues();
                     self.online.set_compatibility(server_id, report);
-                    self.report(if has_issues {
-                        Err(message)
+                    if has_issues {
+                        self.report_warning(message);
                     } else {
-                        Ok(message)
-                    });
+                        self.report(Ok(message));
+                    }
                 }
                 Event::ExternalApps(event) => {
                     self.external_apps_event(event);
@@ -961,14 +980,24 @@ impl App {
 
     /// Creates or updates a `Server: <name>` addon group matching all locally
     /// installed mods/DLCs from a server's `A2S_RULES` report, activates it,
-    /// and opens the Missing dialog for any server mods not installed locally.
-    pub(super) fn match_server_mods(&mut self, server_name: &str, report: &CompatibilityReport) {
+    /// and opens the Missing dialog for any non-ignored server mods not installed locally.
+    pub(super) fn match_server_mods(
+        &mut self,
+        server_name: &str,
+        report: &CompatibilityReport,
+        ignored_mods: &[String],
+    ) {
         if !self.may_save() || report.server_mods.is_empty() {
             return;
         }
         let mut ids: Vec<String> = Vec::new();
         let mut missing_items: Vec<(String, Option<String>)> = Vec::new();
+        let mut ignored_count = 0usize;
         for server_mod in &report.server_mods {
+            if server_mod.matches_ignored(ignored_mods) {
+                ignored_count += 1;
+                continue;
+            }
             if server_mod.dlc {
                 let installed = u32::try_from(server_mod.steam_id).ok().and_then(|app_id| {
                     self.dlc.dlcs.iter().find(|dlc| {
@@ -1069,7 +1098,11 @@ impl App {
             self.addons.open_groups.insert(group_id);
             self.report(Ok(format!(
                 "Activated {group_name} ({} matched, {} missing)",
-                report.server_mods.len() - missing_items.len(),
+                report
+                    .server_mods
+                    .len()
+                    .saturating_sub(ignored_count)
+                    .saturating_sub(missing_items.len()),
                 missing_items.len()
             )));
         }
@@ -1180,6 +1213,7 @@ impl App {
         let server_id = server.id.clone();
         let address = server.address.clone();
         let port = server.port;
+        let ignored_mods = server.ignored_mods.clone();
         let active_addons: Vec<DiscoveredAddon> = self
             .modline
             .iter()
@@ -1191,14 +1225,73 @@ impl App {
         std::thread::spawn(move || {
             let refs: Vec<&DiscoveredAddon> = active_addons.iter().collect();
             let queried = server_query::query_rules(&address, port);
-            let report = server_query::compare_mods(
+            let report = server_query::compare_mods_with_ignored(
                 queried.as_ref().map_err(String::as_str),
                 &refs,
                 &active_dlcs,
                 pending_repos,
+                &ignored_mods,
             );
             worker.send(Event::ServerCompatibility(server_id, report));
         });
+    }
+
+    /// Re-evaluates a cached server compatibility report against the server's
+    /// current `ignored_mods` without re-querying UDP.
+    pub(super) fn recompute_server_compatibility(&mut self, server_id: &str) {
+        let Some(Some(existing)) = self.online.compatibility(server_id).cloned() else {
+            return;
+        };
+        if existing.query_error.is_some() {
+            return;
+        }
+        let ignored_mods = self
+            .options
+            .settings
+            .servers
+            .iter()
+            .find(|server| server.id == server_id)
+            .map(|server| server.ignored_mods.clone())
+            .unwrap_or_default();
+        let rules = server_query::ServerRules {
+            mods: existing.server_mods,
+            truncated: existing.truncated,
+        };
+        let active_addons: Vec<&DiscoveredAddon> = self
+            .modline
+            .iter()
+            .filter_map(|id| self.addon(id))
+            .collect();
+        let active_dlcs = self.active_dlc_app_ids();
+        let refreshed = server_query::compare_mods_with_ignored(
+            Ok(&rules),
+            &active_addons,
+            &active_dlcs,
+            existing.pending_repo_updates,
+            &ignored_mods,
+        );
+        self.online
+            .set_compatibility(server_id.to_owned(), refreshed);
+    }
+
+    /// Adds a mod to a server's ignore list, persists settings, and refreshes
+    /// its cached compatibility state immediately.
+    pub(super) fn ignore_server_mod(&mut self, server_id: &str, mod_key: &str) {
+        let mut settings = self.options.settings.clone();
+        let Some(server) = settings
+            .servers
+            .iter_mut()
+            .find(|server| server.id == server_id)
+        else {
+            return;
+        };
+        let server_name = server.name.clone();
+        if !server.ignore_mod(mod_key) {
+            return;
+        }
+        self.save_settings(settings);
+        self.recompute_server_compatibility(server_id);
+        self.report(Ok(format!("Ignored {mod_key} for {server_name}")));
     }
 
     fn start_game(&mut self) {
@@ -1234,6 +1327,7 @@ impl App {
             self.launch = Some(dialogs::Launch::new(true));
             let address = server.address;
             let port = server.port;
+            let ignored_mods = server.ignored_mods;
             let active_addons: Vec<DiscoveredAddon> = self
                 .modline
                 .iter()
@@ -1245,11 +1339,12 @@ impl App {
             std::thread::spawn(move || {
                 let refs: Vec<&DiscoveredAddon> = active_addons.iter().collect();
                 let queried = server_query::query_rules(&address, port);
-                let report = server_query::compare_mods(
+                let report = server_query::compare_mods_with_ignored(
                     queried.as_ref().map_err(String::as_str),
                     &refs,
                     &active_dlcs,
                     pending_repos,
+                    &ignored_mods,
                 );
                 worker.send(Event::LaunchChecked(report));
             });
@@ -1765,6 +1860,27 @@ impl App {
         });
     }
 
+    fn launch_teamspeak_from_bar(&mut self) {
+        let ts_url = self
+            .server()
+            .and_then(|server| server.teamspeak_url.clone());
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let result = if ts_url.is_none() && crate::voice_plugins::teamspeak_running() {
+                Ok("TeamSpeak 3 is already running".into())
+            } else {
+                crate::voice_plugins::launch_teamspeak_with_url(ts_url.as_deref()).map(|()| {
+                    if ts_url.is_some() {
+                        "Opening TeamSpeak server…".into()
+                    } else {
+                        "TeamSpeak 3 is starting".into()
+                    }
+                })
+            };
+            worker.send(Event::Notice(result));
+        });
+    }
+
     fn launch_bar(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
         let (top, right) = (full.bottom() - 88.0, full.width() - 1280.0);
@@ -1784,14 +1900,23 @@ impl App {
             );
         };
         let has_server_target = self.server().is_some();
+        let ts_rect = rect(1112.0 + right, top + 11.0, 148.0, 34.0);
+        let start_rect = rect(ts_rect.left() - 8.0 - 134.0, top + 11.0, 134.0, 34.0);
+        let check_rect = rect(start_rect.left() - 8.0 - 34.0, top + 11.0, 34.0, 34.0);
+        let controls_left = if has_server_target {
+            check_rect.left()
+        } else {
+            start_rect.left()
+        };
+        #[cfg(windows)]
+        let version_rect = rect(controls_left - 14.0 - 164.0, top + 11.0, 164.0, 34.0);
+        #[cfg(windows)]
+        let version_label_x = version_rect.left() - 90.0;
+
         label(ui, 20.0, "Launcher Profile");
         label(ui, 332.0, "Launch Target");
         #[cfg(windows)]
-        label(
-            ui,
-            (if has_server_target { 778.0 } else { 820.0 }) + right,
-            "Game Version",
-        );
+        label(ui, version_label_x, "Game Version");
 
         let profile_rect = rect(126.0, top + 11.0, 186.0, 34.0);
         let profile_response = kit::dropdown(
@@ -1864,9 +1989,10 @@ impl App {
             kit::colors().muted
         };
         #[cfg(windows)]
-        let target_width = 374.0 + right - if has_server_target { 42.0 } else { 0.0 };
+        let target_right = version_label_x - 14.0;
         #[cfg(not(windows))]
-        let target_width = 668.0 + right - if has_server_target { 42.0 } else { 0.0 };
+        let target_right = controls_left - 14.0;
+        let target_width = (target_right - 426.0).max(120.0);
         let target_rect = rect(426.0, top + 11.0, target_width, 34.0);
         let response = kit::dropdown(
             ui,
@@ -1990,10 +2116,9 @@ impl App {
         {
             let versions = vec!["Arma 3  (x64)".to_owned(), "Arma 3  (BattlEye)".to_owned()];
             let current = usize::from(self.options.settings.battleye);
-            let version_x = (if has_server_target { 868.0 } else { 910.0 }) + right;
             if let Some(index) = kit::select(
                 ui,
-                rect(version_x, top + 11.0, 184.0, 34.0),
+                version_rect,
                 "Game version",
                 &versions[current],
                 None,
@@ -2005,7 +2130,6 @@ impl App {
             }
         }
         if let Some(active_server) = self.server().cloned() {
-            let check_rect = rect(1068.0 + right, top + 11.0, 34.0, 34.0);
             let state = self.online.compatibility(&active_server.id).cloned();
             let checking = matches!(state, Some(None));
             let button = kit::icon_button("modsets-check", "Check server mods")
@@ -2025,11 +2149,11 @@ impl App {
             };
             if let Some(Some(report)) = &state {
                 let dot_color = if report.has_issues() {
-                    kit::colors().danger
+                    kit::colors().warning
                 } else if report.query_error.is_some() {
                     kit::colors().muted
                 } else {
-                    kit::colors().accent
+                    kit::colors().success
                 };
                 kit::dot(
                     ui,
@@ -2047,12 +2171,30 @@ impl App {
             .icon("play")
             .primary()
             .enabled(ready)
-            .show(ui, rect(1110.0 + right, top + 11.0, 150.0, 34.0));
+            .show(ui, start_rect);
         if start.clicked() {
             self.start_game();
         }
         if let Some(blocker) = &self.blocker {
             start.on_hover_text(blocker);
+        }
+        let ts_tip = if let Some(url) = self
+            .server()
+            .and_then(|server| server.teamspeak_url.as_deref())
+        {
+            format!("Launch TeamSpeak 3 and connect to {url}")
+        } else if cfg!(target_os = "linux") {
+            "Launch TeamSpeak 3 inside Arma's Proton prefix".to_owned()
+        } else {
+            "Launch TeamSpeak 3".to_owned()
+        };
+        if kit::button("Launch TeamSpeak")
+            .icon("external-link")
+            .show(ui, ts_rect)
+            .on_hover_text(ts_tip)
+            .clicked()
+        {
+            self.launch_teamspeak_from_bar();
         }
     }
 
@@ -2098,17 +2240,21 @@ impl App {
             }
         }
         if let Some(notice) = &self.notice {
-            let lifetime = Duration::from_secs(if notice.error { 20 } else { 6 });
+            let lifetime = Duration::from_secs(match notice.kind {
+                NoticeKind::Error => 20,
+                NoticeKind::Warning => 10,
+                NoticeKind::Info => 6,
+            });
             match lifetime.checked_sub(notice.since.elapsed()) {
                 Some(rest) => ui.ctx().request_repaint_after(rest),
                 None => self.notice = None,
             }
         }
         if let Some(notice) = &self.notice {
-            let color = if notice.error {
-                kit::colors().danger
-            } else {
-                kit::colors().accent
+            let color = match notice.kind {
+                NoticeKind::Error => kit::colors().danger,
+                NoticeKind::Warning => kit::colors().warning,
+                NoticeKind::Info => kit::colors().accent,
             };
             kit::text(
                 ui,
