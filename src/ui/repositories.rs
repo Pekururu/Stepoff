@@ -867,7 +867,7 @@ impl App {
             ui,
             badge.shrink(14.0),
             if is_swifty { "swifty" } else { "arma3sync" },
-            if highlight || is_swifty {
+            if highlight {
                 kit::colors().accent
             } else {
                 kit::colors().text
@@ -894,12 +894,12 @@ impl App {
             || "Not connected yet".to_owned(),
             |snapshot| {
                 let kind = if snapshot.repository.protocol.starts_with("SWIFTY") {
-                    "Swifty  ·  "
+                    "Swifty"
                 } else {
-                    ""
+                    "Arma3Sync"
                 };
                 format!(
-                    "{kind}{}  ·  {}",
+                    "{kind}  ·  {}  ·  {}",
                     kit::count(snapshot.addons.len(), "addon"),
                     kit::bytes(snapshot.manifest.total_bytes)
                 )
