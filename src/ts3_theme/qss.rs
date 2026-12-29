@@ -54,8 +54,6 @@ pub fn render_main_qss(p: &PaletteHex) -> String {
 QWidget {{
     background-color: {canvas};
     color: {text};
-    font-family: "Segoe UI", "Inter", sans-serif;
-    font-size: 9pt;
     selection-background-color: {accent_sel};
     selection-color: {text};
     outline: none;
@@ -222,6 +220,10 @@ QStatusBar::item {{
     border: none;
 }}
 
+QStatusBar QWidget {{
+    background-color: transparent;
+}}
+
 QStatusBar QLabel {{
     background-color: transparent;
     color: {secondary};
@@ -244,6 +246,10 @@ QToolBar, ImprovedToolBar, AddonBrowserToolBar {{
     border: none;
     spacing: 3px;
     padding: 5px 8px;
+}}
+
+QToolBar QWidget, ImprovedToolBar QWidget {{
+    background-color: transparent;
 }}
 
 QToolBar::handle {{
@@ -1162,9 +1168,8 @@ QLabel#accountLoginBanner, QLabel#accountCreateBanner {{
 }}
 
 QWidget#NewsBanner, NewsWidget {{
-    background-color: {surface};
+    background-color: transparent;
     border: none;
-    border-radius: 2px;
 }}
 
 QLabel#NewsLeftLabel {{
