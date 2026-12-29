@@ -4,7 +4,7 @@
 
 <h1 align="center">Stepoff</h1>
 
-<p align="center">Arma 3 launcher and Arma3Sync client.</p>
+<p align="center">Arma 3 launcher, Arma3Sync and Swifty client.</p>
 
 <p align="center">
   <a href="https://github.com/Pekururu/Stepoff/releases/latest"><strong>Download</strong></a>
@@ -16,7 +16,7 @@
   <img src=".github/assets/ai-assisted-badge.svg" alt="AI-assisted dev. Cope accordingly." height="20">
 </p>
 
-Download your unit's mods, choose what to load and join the server from one window. Stepoff works with existing Arma3Sync repositories, so your unit does not have to change anything.
+Download your unit's mods, choose what to load and join the server or open a local Eden Editor mission from one window. Stepoff works with existing Arma3Sync and Swifty repositories, so your unit does not have to change anything.
 
 <p align="center">
   <img src=".github/assets/stepoff.png" alt="The Addons tab: mods in their folders on the left, addon groups on the right">
@@ -42,7 +42,7 @@ Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / 
 - **Manual tarball:** Download `stepoff-linux-x86_64.tar.gz` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest), unpack it, and run `./install.sh`.
 - **Portable AppImage:** Download `stepoff-linux-x86_64.AppImage`, run `chmod +x stepoff-linux-x86_64.AppImage`, and launch it directly.
 
-Stepoff checks GitHub for newer releases on startup and opens the release page when an update is available. You can turn this off under **Launcher Options**.
+Stepoff checks GitHub for newer releases on startup. For `install.sh` and AppImage installs, press **Update** at the bottom of the window to download, verify SHA-256, and update in-app (no `sudo` required); read-only system installs open the release page instead. You can turn update checks off under **Settings**.
 
 ## Getting started
 
@@ -54,14 +54,16 @@ Then tick an addon group, pick a server at the bottom and press **Start Game**.
 
 ## Features
 
-- **Repositories** check for updates and download only the files that changed. An update also deletes files your unit removed from its mods. You can pause a download and choose a folder for each repository.
-- **Addons** shows your mods in their folders, and your DLC. Drag a mod, a DLC or a whole folder onto a group, and tick the groups you want to load.
+- **Repositories** support both **Arma3Sync** (with `.zsync` partial downloads) and **Swifty** (with PBO HTTP Range delta patching). Updates download only changed files, delete removed files, support pause/resume, and let you choose a folder per repository.
+- **Addons** shows your mods in their folders and your DLC. Drag a mod, a DLC or a whole folder onto a group, and tick the groups you want to load.
 - **Modsets** turns the modsets your unit publishes into addon groups. **Import HTML** and **Export HTML** share presets with the official Arma 3 Launcher.
 - **Addon Options** sets which folders are searched and the order in which mods load. Drag to reorder.
-- **Online** shows ping, players and mission before you join.
+- **Online & Server Mod Check** shows ping, players and mission before you join, and compares your active mods and DLCs against the server's `A2S_RULES` list before launch.
+- **Launch Target** lets you join a favorite server or launch straight into a local **Eden Editor** mission (`missions` / `mpmissions`).
 - **External Apps** manages TeamSpeak 3 alongside Arma 3 — including silent Overwolf-free prefix installation on Linux, automatic TFAR / ACRE2 / TRE plugin checks & installs on both Windows and Linux, and optional auto-launch with Arma.
-- **Launcher Options** covers the startup parameters, with a preview of the full command.
-- **Launcher profiles** switch addon groups, server and options together.
+- **Launcher Options** covers the startup parameters, parameter history & pinned snippets, and a live preview of the full command.
+- **Launcher profiles** switch addon groups, launch target, player profile, and startup options together.
+- **Settings** unifies app behavior, Look & Feel (palettes, font family & text scaling, TeamSpeak 3 companion theme), and display language packs.
 
 ## Controls
 
@@ -85,7 +87,7 @@ Then tick an addon group, pick a server at the bottom and press **Start Game**.
 ## Good to know
 
 - **"The file list is out of date"** means the repository's server no longer matches its own list. Its admin has to rebuild it in Arma3Sync.
-- Settings are stored in `%LOCALAPPDATA%\stepoff` on Windows and `~/.config/stepoff` on Linux. Repository and server passwords are saved there as plain text, so do not share that folder.
+- Settings are stored in `%LOCALAPPDATA%\stepoff` on Windows and `~/.config/stepoff` on Linux. When an OS keyring (Windows Credential Manager or Linux Secret Service) is available, server and repository passwords are stored there instead of plaintext config files; otherwise they fall back to local config, so avoid sharing that folder.
 
 ## Feedback
 

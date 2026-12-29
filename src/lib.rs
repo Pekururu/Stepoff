@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod display_mode;
 pub mod dlc;
 pub mod game_launch;
+pub mod i18n;
 pub mod launch_selection;
 pub mod launcher_options;
 pub mod launcher_profiles;
@@ -22,7 +23,9 @@ mod process;
 pub mod protontricks;
 pub mod repository;
 pub mod repository_store;
+pub mod secrets;
 pub mod server_query;
+pub mod single_instance;
 pub mod sources;
 pub mod steam;
 pub mod ts3_theme;
@@ -31,6 +34,7 @@ pub mod updates;
 #[cfg(target_os = "linux")]
 pub mod voice;
 pub mod voice_plugins;
+pub mod window_state;
 
 /// Shared lightweight Tokio runtime reused by repository and setup tasks so
 /// each operation does not spawn and tear down a full OS thread pool.

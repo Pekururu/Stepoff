@@ -32,6 +32,9 @@ pub(super) struct SettingsForm {
     check_for_updates: bool,
     launch_teamspeak_with_arma: bool,
     include_mp_missions: bool,
+    use_keyring: bool,
+    language: String,
+    language_notice: Option<Result<String, String>>,
     look: Look,
     /// The colour the sliders change: background, accent or text.
     role: usize,
@@ -49,6 +52,9 @@ impl App {
             check_for_updates: settings.check_for_updates,
             launch_teamspeak_with_arma: settings.launch_teamspeak_with_arma,
             include_mp_missions: settings.include_mp_missions,
+            use_keyring: settings.use_keyring,
+            language: settings.language.clone(),
+            language_notice: None,
             look: self.look,
             role: 0,
             ts3_status: crate::ts3_theme::status(),
@@ -64,6 +70,7 @@ impl App {
         let before_look = form.look;
         let mut answer = Answer::Open;
         let mut ts3_action: Option<bool> = None;
+        let mut open_languages_dir = false;
 
         let closed = kit::modal(ctx, "settings", vec2(640.0, 596.0), |ui, area| {
             let y = title_row(ui, area, "Settings");
@@ -88,11 +95,23 @@ impl App {
                 SettingsTab::LookAndFeel => {
                     ts3_action = look_tab(ui, area, content_top, &mut form);
                 }
-                SettingsTab::Language => language_tab(ui, area, content_top),
+                SettingsTab::Language => {
+                    open_languages_dir = language_tab(ui, area, content_top, &mut form);
+                }
             }
 
             answer = buttons(ui, area, kit::button("Save").primary(), true, None);
         });
+
+        if open_languages_dir {
+            match crate::i18n::languages_dir() {
+                Ok(dir) => {
+                    let _ = std::fs::create_dir_all(&dir);
+                    self.open_path(&dir);
+                }
+                Err(error) => form.language_notice = Some(Err(error)),
+            }
+        }
 
         if form.look != before_look {
             kit::apply_look(ctx, &form.look);
@@ -141,7 +160,9 @@ impl App {
             || form.check_repositories_on_start != current.check_repositories_on_start
             || form.check_for_updates != current.check_for_updates
             || form.launch_teamspeak_with_arma != current.launch_teamspeak_with_arma
-            || form.include_mp_missions != current.include_mp_missions;
+            || form.include_mp_missions != current.include_mp_missions
+            || form.use_keyring != current.use_keyring
+            || form.language != current.language;
         if general_changed {
             let mp_changed = form.include_mp_missions != current.include_mp_missions;
             let mut settings = current.clone();
@@ -150,6 +171,9 @@ impl App {
             settings.check_for_updates = form.check_for_updates;
             settings.launch_teamspeak_with_arma = form.launch_teamspeak_with_arma;
             settings.include_mp_missions = form.include_mp_missions;
+            settings.use_keyring = form.use_keyring;
+            settings.language = form.language.clone();
+            crate::i18n::set_language(&settings.language);
             self.save_settings(settings);
             if mp_changed {
                 self.refresh_missions();
@@ -199,12 +223,18 @@ fn general_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
             |f| f.include_mp_missions,
             |f| &mut f.include_mp_missions,
         ),
+        (
+            "Store passwords in OS keyring",
+            "Use Windows Credential Manager or Linux Secret Service when available (falls back to local config otherwise).",
+            |f| f.use_keyring,
+            |f| &mut f.use_keyring,
+        ),
     ];
 
     let left = area.left() + 24.0;
     let width = area.width() - 48.0;
     for (index, &(label, description, read, write)) in ITEMS.iter().enumerate() {
-        let row = rect(left, top + index as f32 * 62.0, width, 54.0);
+        let row = rect(left, top + index as f32 * 58.0, width, 52.0);
         kit::fill(ui, row, kit::colors().input);
         let value = read(form);
         if kit::checkbox(
@@ -318,7 +348,7 @@ fn typography_row(ui: &Ui, area: Rect, top: f32, look: &mut Look) {
     }
 }
 
-fn language_tab(ui: &mut Ui, area: Rect, top: f32) {
+fn language_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> bool {
     let left = area.left() + 24.0;
     let width = area.width() - 48.0;
 
@@ -330,31 +360,74 @@ fn language_tab(ui: &mut Ui, area: Rect, top: f32) {
         kit::colors().secondary,
         Align::Min,
     );
-    let _ = kit::select(
+    let options = crate::i18n::available_languages();
+    let labels: Vec<String> = options.iter().map(|opt| opt.label.clone()).collect();
+    let selected_label = options
+        .iter()
+        .find(|opt| opt.code.eq_ignore_ascii_case(&form.language))
+        .map(|opt| opt.label.clone())
+        .unwrap_or_else(|| "English (Default)".into());
+    if let Some(index) = kit::select(
         ui,
         rect(left, top + 24.0, 280.0, 36.0),
         "Display language",
-        "English (Default)",
+        &selected_label,
         None,
-        &["English (Default)".to_owned()],
-    );
+        &labels,
+    ) && let Some(opt) = options.get(index)
+    {
+        form.language = opt.code.clone();
+    }
 
-    let card = rect(left, top + 80.0, width, 88.0);
+    let card = rect(left, top + 80.0, width, 124.0);
     kit::fill(ui, card, kit::colors().input);
     kit::text(
         ui,
         rect(card.left() + 16.0, card.top() + 14.0, width - 32.0, 18.0),
-        "Translations coming soon",
+        "Custom translation packs",
         Font::Semi.id(12.5),
         kit::colors().text,
         Align::Min,
     );
     kit::paragraph(
         ui,
-        rect(card.left() + 16.0, card.top() + 38.0, width - 32.0, 40.0),
-        "Stepoff currently ships in English. Support for additional languages and community translations is planned for a future update.",
+        rect(card.left() + 16.0, card.top() + 38.0, width - 32.0, 38.0),
+        "Drop a .toml file into your Stepoff languages folder to add or override translations. Untranslated labels fall back to English.",
         kit::colors().secondary,
     );
+    if kit::button("Export template")
+        .show(
+            ui,
+            rect(card.left() + 16.0, card.bottom() - 42.0, 136.0, 30.0),
+        )
+        .clicked()
+    {
+        form.language_notice = Some(
+            crate::i18n::export_template()
+                .map(|path| format!("Saved template to {}", path.display())),
+        );
+    }
+    let open_dir = kit::button("Open languages folder")
+        .show(
+            ui,
+            rect(card.left() + 162.0, card.bottom() - 42.0, 168.0, 30.0),
+        )
+        .clicked();
+    if let Some(notice) = &form.language_notice {
+        let (text, color) = match notice {
+            Ok(msg) => (msg.as_str(), kit::colors().accent),
+            Err(err) => (err.as_str(), kit::colors().danger),
+        };
+        kit::text(
+            ui,
+            rect(left, card.bottom() + 10.0, width, 20.0),
+            text,
+            Font::Regular.id(11.5),
+            color,
+            Align::Min,
+        );
+    }
+    open_dir
 }
 
 fn teamspeak_theme_row(

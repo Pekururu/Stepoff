@@ -241,10 +241,16 @@ impl App {
             );
             field(ui, area, &mut y, "Port", &mut form.port, "2302", true);
             let (left, width) = (area.left() + 24.0, area.width() - 48.0);
+            let password_label = if self.options.settings.use_keyring && crate::secrets::available()
+            {
+                "Password (stored in OS keyring)"
+            } else {
+                "Password (saved unencrypted)"
+            };
             kit::text(
                 ui,
                 rect(left, y, width, 18.0),
-                "Password (saved unencrypted)",
+                password_label,
                 Font::Medium.id(11.5),
                 kit::colors().secondary,
                 Align::Min,
@@ -253,7 +259,7 @@ impl App {
             kit::password_input(
                 ui,
                 rect(left, y + 22.0, width - toggle_width - 8.0, 36.0),
-                "Password (saved unencrypted)",
+                password_label,
                 &mut form.password,
                 "Optional",
                 form.show_password,

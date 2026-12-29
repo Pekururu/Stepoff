@@ -109,6 +109,7 @@ pub fn remove(id: &str) -> Result<Vec<SavedRepository>, String> {
     if before == config.repositories.len() {
         return Err("repository was not found".into());
     }
+    let _ = crate::secrets::delete(&crate::secrets::repo_key(id));
     save(&config)?;
     Ok(config.repositories)
 }
@@ -129,9 +130,73 @@ fn config_path() -> Result<PathBuf, String> {
 }
 
 fn load() -> Result<RepositoryConfig, String> {
-    crate::persistence::load(&config_path()?)
+    let mut config: RepositoryConfig = crate::persistence::load(&config_path()?)?;
+    for repo in &mut config.repositories {
+        repo.autoconfig_url = resolve_url_secret(&repo.autoconfig_url);
+    }
+    Ok(config)
 }
 
 fn save(config: &RepositoryConfig) -> Result<(), String> {
-    crate::persistence::save(&config_path()?, config)
+    let use_keyring = crate::launcher_options::load()
+        .map(|s| s.use_keyring)
+        .unwrap_or(true);
+    let protected = RepositoryConfig {
+        repositories: config
+            .repositories
+            .iter()
+            .map(|repo| {
+                let mut copy = repo.clone();
+                copy.autoconfig_url =
+                    protect_url_secret(&repo.id, &repo.autoconfig_url, use_keyring);
+                copy
+            })
+            .collect(),
+    };
+    crate::persistence::save(&config_path()?, &protected)
+}
+
+fn protect_url_secret(repo_id: &str, address: &str, use_keyring: bool) -> String {
+    let Ok(mut url) = url::Url::parse(address) else {
+        return address.to_owned();
+    };
+    let Some(raw_pass) = url.password() else {
+        return address.to_owned();
+    };
+    if raw_pass.is_empty() {
+        return address.to_owned();
+    }
+    let decoded = percent_encoding::percent_decode_str(raw_pass)
+        .decode_utf8()
+        .map(|v| v.into_owned())
+        .unwrap_or_else(|_| raw_pass.to_owned());
+    let key = crate::secrets::repo_key(repo_id);
+    let stored = crate::secrets::protect_password(&key, &decoded, use_keyring);
+    if crate::secrets::is_sentinel(&stored) && url.set_password(Some(&stored)).is_ok() {
+        url.into()
+    } else {
+        address.to_owned()
+    }
+}
+
+fn resolve_url_secret(address: &str) -> String {
+    let Ok(mut url) = url::Url::parse(address) else {
+        return address.to_owned();
+    };
+    let Some(raw_pass) = url.password() else {
+        return address.to_owned();
+    };
+    let decoded = percent_encoding::percent_decode_str(raw_pass)
+        .decode_utf8()
+        .map(|v| v.into_owned())
+        .unwrap_or_else(|_| raw_pass.to_owned());
+    if !crate::secrets::is_sentinel(&decoded) {
+        return address.to_owned();
+    }
+    if let Some(resolved) = crate::secrets::resolve_password(&decoded)
+        && url.set_password(Some(&resolved)).is_ok()
+    {
+        return url.into();
+    }
+    address.to_owned()
 }

@@ -229,10 +229,22 @@ pub struct App {
     /// A newer Stepoff, and whether it is being downloaded.
     update: Option<Update>,
     updating: bool,
+    instance: Option<crate::single_instance::PrimaryInstance>,
+    pending_open_file: Option<PathBuf>,
+    window_geometry: crate::window_state::WindowState,
+    window_dirty_since: Option<Instant>,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
+        Self::new_with_startup(ctx, None, None)
+    }
+
+    pub fn new_with_startup(
+        ctx: &egui::Context,
+        instance: Option<crate::single_instance::PrimaryInstance>,
+        pending_open_file: Option<PathBuf>,
+    ) -> Self {
         kit::install(ctx);
         let mut errors = Vec::new();
         let groups = load(addon_groups::list(), &mut errors);
@@ -241,7 +253,9 @@ impl App {
         let settings = load(launcher_options::load(), &mut errors);
         let saved_repositories = load(crate::repository_store::list(), &mut errors);
         let look = load(crate::look::load(), &mut errors);
+        crate::i18n::set_language(&settings.language);
         kit::apply_look(ctx, &look);
+        let window_geometry = crate::window_state::load();
         let (sender, receiver) = mpsc::channel();
         let config_error = (!errors.is_empty()).then(|| errors.join(" · "));
         let check_on_start = settings.check_repositories_on_start;
@@ -307,6 +321,10 @@ impl App {
             look,
             update: None,
             updating: false,
+            instance,
+            pending_open_file,
+            window_geometry,
+            window_dirty_since: None,
             config_error,
         };
         for group in &app.groups {
@@ -790,7 +808,7 @@ impl App {
         });
     }
 
-    fn open_path(&mut self, path: &Path) {
+    pub(super) fn open_path(&mut self, path: &Path) {
         if !path.exists() {
             self.report(Err(format!("Not found: {}", path.display())));
             return;
@@ -1796,6 +1814,8 @@ impl eframe::App for App {
             self.painted = Instant::now();
         }
         self.receive();
+        self.poll_instance(ctx);
+        self.track_window_geometry(ctx);
         self.shortcuts(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(kit::colors().canvas))
@@ -1820,6 +1840,100 @@ impl eframe::App for App {
             });
         self.dialogs(ctx);
         resize_edges(ctx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.config_error.is_none() && self.window_dirty_since.take().is_some() {
+            let _ = crate::window_state::save(self.window_geometry);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn on_exit(&mut self) {
+        if self.config_error.is_none() && self.window_dirty_since.take().is_some() {
+            let _ = crate::window_state::save(self.window_geometry);
+        }
+    }
+}
+
+impl App {
+    fn poll_instance(&mut self, ctx: &egui::Context) {
+        let mut messages = Vec::new();
+        if let Some(instance) = &self.instance {
+            while let Some(msg) = instance.try_recv() {
+                messages.push(msg);
+            }
+        }
+        for msg in messages {
+            match msg {
+                crate::single_instance::InstanceMessage::Focus => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
+                crate::single_instance::InstanceMessage::OpenFile(path) => {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    self.pending_open_file = Some(path);
+                }
+            }
+        }
+        if !self.scanning
+            && self.dialog.is_none()
+            && let Some(path) = self.pending_open_file.take()
+        {
+            self.screen = Screen::Addons;
+            self.drop_preset(&path);
+        }
+    }
+
+    fn track_window_geometry(&mut self, ctx: &egui::Context) {
+        if self.instance.is_none() {
+            return;
+        }
+        let current = ctx.input(|input| {
+            let vp = input.viewport();
+            let maximized = vp.maximized.unwrap_or(false);
+            let inner = vp.inner_rect?;
+            let outer = vp.outer_rect;
+            Some(crate::window_state::WindowState {
+                width: if maximized {
+                    self.window_geometry.width
+                } else {
+                    inner.width()
+                },
+                height: if maximized {
+                    self.window_geometry.height
+                } else {
+                    inner.height()
+                },
+                x: if maximized {
+                    self.window_geometry.x
+                } else {
+                    outer.map(|r| r.left())
+                },
+                y: if maximized {
+                    self.window_geometry.y
+                } else {
+                    outer.map(|r| r.top())
+                },
+                maximized,
+            })
+        });
+        if let Some(next) = current {
+            let next = next.sanitized();
+            if !next.roughly_equal(&self.window_geometry) {
+                self.window_geometry = next;
+                self.window_dirty_since = Some(Instant::now());
+            }
+        }
+        if let Some(since) = self.window_dirty_since
+            && since.elapsed() >= Duration::from_millis(600)
+            && self.config_error.is_none()
+        {
+            let _ = crate::window_state::save(self.window_geometry);
+            self.window_dirty_since = None;
+        }
     }
 }
 

@@ -54,6 +54,10 @@ pub struct LauncherSettings {
     pub launch_teamspeak_with_arma: bool,
     /// Scan `mpmissions` in addition to `missions` for the Launch Target Eden picker.
     pub include_mp_missions: bool,
+    /// Store server and repository passwords in the OS keyring when available.
+    pub use_keyring: bool,
+    /// Display language code (e.g. `"en"`, `"nl"`, `"de"`, or a custom TOML file stem).
+    pub language: String,
     pub player_profiles: Vec<String>,
     pub servers: Vec<SavedServer>,
     pub selected_server_id: Option<String>,
@@ -101,6 +105,8 @@ impl Default for LauncherSettings {
             check_for_updates: true,
             launch_teamspeak_with_arma: false,
             include_mp_missions: true,
+            use_keyring: true,
+            language: "en".into(),
             player_profiles: Vec::new(),
             servers: Vec::new(),
             selected_server_id: None,
@@ -138,6 +144,8 @@ impl LauncherSettings {
             check_for_updates: own.check_for_updates,
             launch_teamspeak_with_arma: own.launch_teamspeak_with_arma,
             include_mp_missions: own.include_mp_missions,
+            use_keyring: own.use_keyring,
+            language: own.language,
             player_profiles: own.player_profiles,
             servers: own.servers,
             selected_server_id: own.selected_server_id,
@@ -203,7 +211,8 @@ pub fn save(settings: LauncherSettings) -> Result<LauncherOptionsView, String> {
     validate(&settings)?;
     let path = config_path()?;
     let _lock = crate::persistence::lock(&path)?;
-    crate::persistence::save(&path, &settings)?;
+    let persisted = protect_server_passwords(&settings);
+    crate::persistence::save(&path, &persisted)?;
     build_view(settings, crate::steam::discover_arma().as_ref())
 }
 
@@ -217,7 +226,8 @@ pub fn store(settings: &LauncherSettings) -> Result<(), String> {
     validate(settings)?;
     let path = config_path()?;
     let _lock = crate::persistence::lock(&path)?;
-    crate::persistence::save(&path, settings)
+    let persisted = protect_server_passwords(settings);
+    crate::persistence::save(&path, &persisted)
 }
 
 pub fn reset() -> Result<LauncherOptionsView, String> {
@@ -226,6 +236,11 @@ pub fn reset() -> Result<LauncherOptionsView, String> {
 
 pub(crate) fn load() -> Result<LauncherSettings, String> {
     let mut settings: LauncherSettings = crate::persistence::load(&config_path()?)?;
+    for server in &mut settings.servers {
+        if let Some(stored) = server.password.as_deref() {
+            server.password = crate::secrets::resolve_password(stored);
+        }
+    }
     if settings.player_profiles.is_empty()
         && let Some(profile) = settings.profile.take()
     {
@@ -638,6 +653,26 @@ pub(crate) fn decode_profile_name(value: &str) -> Option<String> {
 
 fn config_path() -> Result<PathBuf, String> {
     crate::persistence::config_path("launcher.toml")
+}
+
+fn protect_server_passwords(settings: &LauncherSettings) -> LauncherSettings {
+    let mut copy = settings.clone();
+    for server in &mut copy.servers {
+        let key = crate::secrets::server_key(&server.id);
+        match server.password.as_deref() {
+            Some(plain) if !plain.is_empty() => {
+                server.password = Some(crate::secrets::protect_password(
+                    &key,
+                    plain,
+                    settings.use_keyring,
+                ));
+            }
+            _ => {
+                let _ = crate::secrets::delete(&key);
+            }
+        }
+    }
+    copy
 }
 fn path_string(path: &Path) -> String {
     #[cfg(windows)]
