@@ -1,3 +1,3 @@
-Swifty repositories: Sync Swifty repos with PBO delta patching alongside Arma3Sync.
-Mod checks & UX polish: Server mod check, readability & font scale, drag reordering.
-Linux updates & fixes: In-app updates on Linux, Win 11 profile fix, TS3 theme pack.
+16 languages & flag grid: Switch languages live in Settings with automatic CJK fonts and custom .toml packs.
+Online & Match Mods: Live Online/Offline status, player list, Direct Connect, Match Mods and TS3 auto-connect.
+Bundles, apps & RPT logs: Shareable .stepoff unit bundles, Workshop collections, custom apps, CLI and RPT viewer.
