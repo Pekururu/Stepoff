@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 pub mod addon_groups;
 pub mod arma3sync;
 mod check_cache;
+pub mod custom_apps;
 #[cfg(target_os = "linux")]
 pub mod diagnostics;
 pub mod display_mode;
@@ -24,6 +25,7 @@ mod process;
 pub mod protontricks;
 pub mod repository;
 pub mod repository_store;
+pub mod rpt;
 pub mod secrets;
 pub mod server_query;
 pub mod single_instance;

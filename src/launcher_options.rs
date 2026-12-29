@@ -57,6 +57,9 @@ pub struct LauncherSettings {
     pub launch_teamspeak_with_arma: bool,
     /// Scan `mpmissions` in addition to `missions` for the Launch Target Eden picker.
     pub include_mp_missions: bool,
+    /// Automatically add `-showScriptErrors` and `-filePatching` when launching
+    /// a local Eden Editor mission (never added when joining online servers).
+    pub auto_dev_flags_for_eden: bool,
     /// Store server and repository passwords in the OS keyring when available.
     pub use_keyring: bool,
     /// Send a desktop notification when a repository sync finishes.
@@ -116,6 +119,7 @@ impl Default for LauncherSettings {
             check_for_updates: true,
             launch_teamspeak_with_arma: false,
             include_mp_missions: true,
+            auto_dev_flags_for_eden: false,
             use_keyring: true,
             notify_on_sync_complete: true,
             max_download_kbps: None,
@@ -158,6 +162,7 @@ impl LauncherSettings {
             check_for_updates: own.check_for_updates,
             launch_teamspeak_with_arma: own.launch_teamspeak_with_arma,
             include_mp_missions: own.include_mp_missions,
+            auto_dev_flags_for_eden: own.auto_dev_flags_for_eden,
             use_keyring: own.use_keyring,
             notify_on_sync_complete: own.notify_on_sync_complete,
             max_download_kbps: own.max_download_kbps,

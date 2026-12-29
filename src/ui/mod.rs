@@ -1055,6 +1055,11 @@ impl App {
         let profile = self.selection.player_profile.clone();
         let worker = self.worker.clone();
         std::thread::spawn(move || {
+            for (name, error) in crate::custom_apps::launch_auto_apps() {
+                worker.send(Event::Notice(Err(format!(
+                    "Could not start {name}: {error}"
+                ))));
+            }
             let on_step = |step| worker.send(Event::Launching(step));
             let result =
                 game_launch::launch_with_direct(addons, None, Some(direct), None, profile, on_step)
@@ -1271,6 +1276,11 @@ impl App {
                     };
                     worker.send(Event::Notice(Ok(hint)));
                 }
+            }
+            for (name, error) in crate::custom_apps::launch_auto_apps() {
+                worker.send(Event::Notice(Err(format!(
+                    "Could not start {name}: {error}"
+                ))));
             }
             let on_step = |step| worker.send(Event::Launching(step));
             let result = game_launch::launch(addons, server, mission, profile, on_step).map(|_| ());
@@ -1555,6 +1565,13 @@ impl App {
         if ui.button("Import from Arma3Sync").clicked() {
             self.open_import(None);
         }
+        ui.separator();
+        if ui.button("RPT Log Viewer").clicked() {
+            self.open_rpt_viewer();
+        }
+        if ui.button("Custom External Apps").clicked() {
+            self.open_custom_apps();
+        }
     }
 
     fn launch_bar(&mut self, ui: &mut Ui) {
@@ -1670,7 +1687,10 @@ impl App {
         }
         let mut picked_target = None;
         let mut toggle_mp = None;
+        let mut toggle_eden_dev = None;
+        let mut open_mission_dir = None;
         let include_mp = self.options.settings.include_mp_missions;
+        let auto_dev_eden = self.options.settings.auto_dev_flags_for_eden;
         let selected_server = self.selection.selected_server_id.clone();
         let selected_mission = self.selection.selected_mission.clone();
         egui::Popup::menu(&response)
@@ -1679,7 +1699,7 @@ impl App {
             .show(|ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height(360.0)
+                    .max_height(380.0)
                     .show(ui, |ui| {
                         ui.set_min_width((target_rect.width() - 10.0).max(260.0));
                         let is_main = selected_server.is_none() && selected_mission.is_none();
@@ -1709,6 +1729,13 @@ impl App {
                                 }
                             }
                         }
+                        if let Some(mission_path) = selected_mission.as_deref()
+                            && selected_server.is_none()
+                            && let Some(parent) = Path::new(mission_path).parent()
+                            && ui.button("Open selected mission folder").clicked()
+                        {
+                            open_mission_dir = Some(parent.to_path_buf());
+                        }
                         ui.separator();
                         let mut mp = include_mp;
                         if ui
@@ -1716,6 +1743,16 @@ impl App {
                             .changed()
                         {
                             toggle_mp = Some(mp);
+                        }
+                        let mut dev = auto_dev_eden;
+                        if ui
+                            .checkbox(
+                                &mut dev,
+                                "Auto-enable dev flags for Eden (-showScriptErrors, -filePatching)",
+                            )
+                            .changed()
+                        {
+                            toggle_eden_dev = Some(dev);
                         }
                     });
             });
@@ -1725,11 +1762,19 @@ impl App {
             Some(PickedTarget::Mission(path)) => self.select_mission(Some(path)),
             None => {}
         }
+        if let Some(dir) = open_mission_dir {
+            self.open_path(&dir);
+        }
         if let Some(mp) = toggle_mp {
             let mut settings = self.options.settings.clone();
             settings.include_mp_missions = mp;
             self.save_settings(settings);
             self.refresh_missions();
+        }
+        if let Some(dev) = toggle_eden_dev {
+            let mut settings = self.options.settings.clone();
+            settings.auto_dev_flags_for_eden = dev;
+            self.save_settings(settings);
         }
         #[cfg(windows)]
         {

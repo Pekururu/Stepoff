@@ -34,6 +34,8 @@ pub(super) enum Dialog {
     Leftovers(String),
     /// Pending sync plan breakdown, by repository ID.
     SyncPlan(String),
+    CustomApps(CustomAppsForm),
+    RptViewer(RptViewerState),
     Confirm(Confirm),
     News,
     Import(Import),
@@ -82,6 +84,24 @@ pub(super) struct DirectConnectForm {
     pub password: String,
     pub show_password: bool,
     pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct CustomAppsForm {
+    pub apps: Vec<crate::custom_apps::CustomApp>,
+    pub name: String,
+    pub executable: String,
+    pub arguments: String,
+    pub launch_with_arma: bool,
+    pub error: Option<String>,
+}
+
+pub(super) struct RptViewerState {
+    pub files: Vec<crate::rpt::RptFile>,
+    pub selected: usize,
+    pub errors_only: bool,
+    pub content: String,
+    pub notice: Option<String>,
 }
 
 #[derive(Default)]
@@ -161,6 +181,8 @@ impl App {
                 Dialog::Missing(missing) => missing_dialog(ctx, missing),
                 Dialog::Leftovers(id) => self.leftovers_dialog(ctx, id),
                 Dialog::SyncPlan(id) => self.sync_plan_dialog(ctx, id),
+                Dialog::CustomApps(form) => self.custom_apps_dialog(ctx, form),
+                Dialog::RptViewer(state) => self.rpt_viewer_dialog(ctx, state),
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
                 Dialog::News => self.news_dialog(ctx),
                 Dialog::Import(import) => self.import_dialog(ctx, import),
@@ -437,6 +459,409 @@ impl App {
             return None;
         }
         (!closed && matches!(answer, Answer::Open)).then_some(Dialog::DirectConnect(form))
+    }
+
+    pub(super) fn open_custom_apps(&mut self) {
+        let apps = crate::custom_apps::list().unwrap_or_default();
+        self.dialog = Some(Dialog::CustomApps(CustomAppsForm {
+            apps,
+            ..Default::default()
+        }));
+    }
+
+    pub(super) fn open_rpt_viewer(&mut self) {
+        let files = crate::rpt::list(self.installation.as_ref());
+        let content = files
+            .first()
+            .map(|f| {
+                crate::rpt::read_tail(&f.path, crate::rpt::DEFAULT_TAIL_BYTES)
+                    .unwrap_or_else(|error| format!("Could not read {}: {error}", f.name))
+            })
+            .unwrap_or_else(|| "No Arma 3 .rpt log files were found yet.".into());
+        self.dialog = Some(Dialog::RptViewer(RptViewerState {
+            files,
+            selected: 0,
+            errors_only: false,
+            content,
+            notice: None,
+        }));
+    }
+
+    fn custom_apps_dialog(&mut self, ctx: &Context, mut form: CustomAppsForm) -> Option<Dialog> {
+        let mut close = false;
+        let mut browse_exe = false;
+        let mut add_clicked = false;
+        let mut launch_id: Option<String> = None;
+        let mut toggle_id: Option<(String, bool)> = None;
+        let mut delete_id: Option<String> = None;
+
+        let closed = kit::modal(ctx, "custom-apps", vec2(660.0, 560.0), |ui, area| {
+            let y = title_row(ui, area, "Custom External Apps");
+            let (left, width) = (area.left() + 24.0, area.width() - 48.0);
+            kit::text(
+                ui,
+                rect(left, y - 10.0, width, 18.0),
+                "Launch companion tools (OpenTrack, TrackIR, OBS, scripts) manually or automatically with Arma 3.",
+                Font::Regular.id(11.5),
+                kit::colors().secondary,
+                Align::Min,
+            );
+
+            let list_area = rect(left, y + 18.0, width, 214.0);
+            kit::fill(ui, list_area, kit::colors().input);
+            if form.apps.is_empty() {
+                kit::text(
+                    ui,
+                    list_area,
+                    "No custom apps configured yet — add one below.",
+                    Font::Regular.id(12.0),
+                    kit::colors().muted,
+                    Align::Center,
+                );
+            } else {
+                kit::scroll(ui, list_area, "custom-apps-list", |ui| {
+                    for app in &form.apps {
+                        let (row, _) = kit::row(ui, 44.0, Sense::hover());
+                        let name_rect = rect(row.left() + 12.0, row.top() + 4.0, 210.0, 18.0);
+                        kit::text(
+                            ui,
+                            name_rect,
+                            &app.name,
+                            Font::Semi.id(12.0),
+                            kit::colors().text,
+                            Align::Min,
+                        );
+                        kit::text(
+                            ui,
+                            rect(row.left() + 12.0, row.top() + 22.0, 280.0, 16.0),
+                            &app.executable,
+                            Font::Mono.id(10.0),
+                            kit::colors().muted,
+                            Align::Min,
+                        );
+                        if kit::checkbox(
+                            ui,
+                            rect(row.right() - 256.0, row.top() + 14.0, 16.0, 16.0),
+                            ("auto-app", &app.id),
+                            "Auto-start",
+                            app.launch_with_arma,
+                            true,
+                        ) {
+                            toggle_id = Some((app.id.clone(), !app.launch_with_arma));
+                        }
+                        kit::text(
+                            ui,
+                            rect(row.right() - 234.0, row.top(), 84.0, 44.0),
+                            "With Arma",
+                            Font::Regular.id(11.0),
+                            kit::colors().secondary,
+                            Align::Min,
+                        );
+                        if kit::button("Launch")
+                            .size(11.0)
+                            .salt(("launch", &app.id))
+                            .show(ui, rect(row.right() - 144.0, row.top() + 8.0, 68.0, 28.0))
+                            .clicked()
+                        {
+                            launch_id = Some(app.id.clone());
+                        }
+                        if kit::button("Remove")
+                            .size(11.0)
+                            .salt(("del", &app.id))
+                            .show(ui, rect(row.right() - 70.0, row.top() + 8.0, 62.0, 28.0))
+                            .clicked()
+                        {
+                            delete_id = Some(app.id.clone());
+                        }
+                    }
+                });
+            }
+
+            let mut fy = list_area.bottom() + 16.0;
+            kit::subheading(ui, rect(left, fy, width, 18.0), "ADD EXTERNAL APP");
+            fy += 22.0;
+            field(
+                ui,
+                area,
+                &mut fy,
+                "Name",
+                &mut form.name,
+                "e.g. OpenTrack",
+                false,
+            );
+            let exe_row = fy;
+            let narrow = Rect::from_min_max(area.min, pos2(area.right() - 104.0, area.bottom()));
+            field(
+                ui,
+                narrow,
+                &mut fy,
+                "Executable",
+                &mut form.executable,
+                "/usr/bin/opentrack or C:\\Program Files\\...",
+                true,
+            );
+            browse_exe = kit::button("Browse")
+                .show(ui, rect(area.right() - 116.0, exe_row + 22.0, 92.0, 36.0))
+                .clicked();
+            field(
+                ui,
+                area,
+                &mut fy,
+                "Arguments (optional)",
+                &mut form.arguments,
+                "--minimized",
+                true,
+            );
+            if kit::checkbox(
+                ui,
+                rect(left, fy, 16.0, 16.0),
+                "new-app-auto",
+                "Launch automatically when starting Arma 3",
+                form.launch_with_arma,
+                true,
+            ) {
+                form.launch_with_arma = !form.launch_with_arma;
+            }
+            kit::text(
+                ui,
+                rect(left + 24.0, fy - 2.0, width - 24.0, 20.0),
+                "Launch automatically when starting Arma 3",
+                Font::Regular.id(12.0),
+                kit::colors().text,
+                Align::Min,
+            );
+            if let Some(err) = &form.error {
+                kit::text(
+                    ui,
+                    rect(left, area.bottom() - 48.0, width - 210.0, 34.0),
+                    err,
+                    Font::Regular.id(11.5),
+                    kit::colors().danger,
+                    Align::Min,
+                );
+            }
+            if kit::button("Add App")
+                .primary()
+                .enabled(!form.name.trim().is_empty() && !form.executable.trim().is_empty())
+                .show(
+                    ui,
+                    rect(area.right() - 214.0, area.bottom() - 48.0, 96.0, 34.0),
+                )
+                .clicked()
+            {
+                add_clicked = true;
+            }
+            close = kit::button("Close")
+                .show(
+                    ui,
+                    rect(area.right() - 110.0, area.bottom() - 48.0, 86.0, 34.0),
+                )
+                .clicked();
+        });
+
+        if browse_exe
+            && let Some(picked) = rfd::FileDialog::new()
+                .set_title("Select external app executable")
+                .pick_file()
+        {
+            form.executable = picked.to_string_lossy().into_owned();
+            if form.name.trim().is_empty()
+                && let Some(stem) = picked.file_stem().and_then(|s| s.to_str())
+            {
+                form.name = stem.to_owned();
+            }
+        }
+        if add_clicked {
+            match crate::custom_apps::add(
+                form.name.clone(),
+                form.executable.clone(),
+                form.arguments.clone(),
+                form.launch_with_arma,
+            ) {
+                Ok(apps) => {
+                    form.apps = apps;
+                    form.name.clear();
+                    form.executable.clear();
+                    form.arguments.clear();
+                    form.launch_with_arma = false;
+                    form.error = None;
+                }
+                Err(error) => form.error = Some(error),
+            }
+        }
+        if let Some((id, enabled)) = toggle_id {
+            match crate::custom_apps::set_launch_with_arma(&id, enabled) {
+                Ok(apps) => form.apps = apps,
+                Err(error) => form.error = Some(error),
+            }
+        }
+        if let Some(id) = delete_id {
+            match crate::custom_apps::remove(&id) {
+                Ok(apps) => form.apps = apps,
+                Err(error) => form.error = Some(error),
+            }
+        }
+        if let Some(id) = launch_id
+            && let Some(app) = form.apps.iter().find(|a| a.id == id)
+        {
+            match crate::custom_apps::launch(app) {
+                Ok(()) => self.report(Ok(format!("Started {}", app.name))),
+                Err(error) => form.error = Some(error),
+            }
+        }
+        (!closed && !close).then_some(Dialog::CustomApps(form))
+    }
+
+    fn rpt_viewer_dialog(&mut self, ctx: &Context, mut state: RptViewerState) -> Option<Dialog> {
+        let mut close = false;
+        let mut clean_clicked = false;
+        let mut open_folder_clicked = false;
+        let mut picked_index = None;
+
+        let closed = kit::modal(ctx, "rpt-viewer", vec2(820.0, 620.0), |ui, area| {
+            let y = title_row(ui, area, "Arma 3 RPT Log Viewer");
+            let (left, width) = (area.left() + 24.0, area.width() - 48.0);
+            let labels: Vec<String> = state
+                .files
+                .iter()
+                .map(|f| format!("{} ({})", f.name, kit::bytes(f.size)))
+                .collect();
+            let current_label = labels
+                .get(state.selected)
+                .map(String::as_str)
+                .unwrap_or("No .rpt files found");
+            if let Some(idx) = kit::select(
+                ui,
+                rect(left, y - 4.0, 360.0, 34.0),
+                "RPT file",
+                current_label,
+                None,
+                &labels,
+            ) {
+                picked_index = Some(idx);
+            }
+            if kit::tab(
+                ui,
+                rect(left + 372.0, y - 4.0, 86.0, 34.0),
+                "All Lines",
+                None,
+                !state.errors_only,
+            ) {
+                state.errors_only = false;
+            }
+            if kit::tab(
+                ui,
+                rect(left + 462.0, y - 4.0, 140.0, 34.0),
+                "Errors & Warnings",
+                None,
+                state.errors_only,
+            ) {
+                state.errors_only = true;
+            }
+            let shown = if state.errors_only {
+                crate::rpt::filter_errors(&state.content)
+            } else {
+                state.content.clone()
+            };
+            if kit::button("Copy Tail")
+                .enabled(!state.files.is_empty())
+                .show(ui, rect(area.right() - 122.0, y - 4.0, 98.0, 34.0))
+                .clicked()
+            {
+                ui.ctx().copy_text(shown.clone());
+                state.notice = Some("Copied RPT view to clipboard".into());
+            }
+
+            let viewer = Rect::from_min_max(
+                pos2(left, y + 40.0),
+                pos2(area.right() - 24.0, area.bottom() - 60.0),
+            );
+            kit::fill(ui, viewer, kit::colors().input);
+            egui::ScrollArea::both()
+                .id_salt("rpt-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_min_width(viewer.width() - 16.0);
+                    let mut text = shown;
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .font(Font::Mono.id(11.0))
+                            .frame(false)
+                            .desired_width(f32::INFINITY)
+                            .interactive(false),
+                    );
+                });
+
+            if kit::button("Open RPT Folder")
+                .enabled(!state.files.is_empty())
+                .show(ui, rect(left, area.bottom() - 48.0, 136.0, 34.0))
+                .clicked()
+            {
+                open_folder_clicked = true;
+            }
+            if kit::button("Clean Old RPTs (keep 3)")
+                .enabled(state.files.len() > 3)
+                .show(ui, rect(left + 144.0, area.bottom() - 48.0, 184.0, 34.0))
+                .clicked()
+            {
+                clean_clicked = true;
+            }
+            if let Some(notice) = &state.notice {
+                kit::text(
+                    ui,
+                    rect(left + 338.0, area.bottom() - 48.0, width - 440.0, 34.0),
+                    notice,
+                    Font::Regular.id(11.5),
+                    kit::colors().accent,
+                    Align::Min,
+                );
+            }
+            close = kit::button("Close")
+                .show(
+                    ui,
+                    rect(area.right() - 110.0, area.bottom() - 48.0, 86.0, 34.0),
+                )
+                .clicked();
+        });
+
+        if let Some(idx) = picked_index
+            && let Some(file) = state.files.get(idx)
+        {
+            state.selected = idx;
+            state.content = crate::rpt::read_tail(&file.path, crate::rpt::DEFAULT_TAIL_BYTES)
+                .unwrap_or_else(|error| format!("Could not read {}: {error}", file.name));
+        }
+        if open_folder_clicked
+            && let Some(parent) = state
+                .files
+                .get(state.selected)
+                .and_then(|f| f.path.parent())
+        {
+            self.open_path(parent);
+        }
+        if clean_clicked {
+            match crate::rpt::clean_old(self.installation.as_ref(), 3) {
+                Ok((deleted, freed)) => {
+                    state.files = crate::rpt::list(self.installation.as_ref());
+                    state.selected = 0;
+                    state.content = state
+                        .files
+                        .first()
+                        .map(|f| {
+                            crate::rpt::read_tail(&f.path, crate::rpt::DEFAULT_TAIL_BYTES)
+                                .unwrap_or_default()
+                        })
+                        .unwrap_or_else(|| "No Arma 3 .rpt log files found.".into());
+                    state.notice = Some(format!(
+                        "Removed {} ({} freed)",
+                        kit::count(deleted, "file"),
+                        kit::bytes(freed)
+                    ));
+                }
+                Err(error) => state.notice = Some(error),
+            }
+        }
+        (!closed && !close).then_some(Dialog::RptViewer(state))
     }
 
     fn repository_dialog(&mut self, ctx: &Context, mut form: RepositoryForm) -> Option<Dialog> {

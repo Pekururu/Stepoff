@@ -391,15 +391,38 @@ impl App {
             kit::caption(ui, rect(20.0, top, 300.0, 36.0), busy, Align::Min);
             kit::progress(ui, rect(20.0, top + 30.0, 220.0, 3.0), None);
         }
+        let mut toolbar_right = 1260.0 + shift;
+        let check_btn = rect(toolbar_right - 126.0, top, 126.0, 36.0);
         if kit::button("Check Again")
             .icon("refresh")
             .enabled(idle)
-            .show(ui, rect(1134.0 + shift, top, 126.0, 36.0))
+            .show(ui, check_btn)
             .clicked()
         {
             self.external_apps.failure = None;
             self.external_job("Checking your system", || None);
         }
+        toolbar_right = check_btn.left() - 8.0;
+        let rpt_btn = rect(toolbar_right - 102.0, top, 102.0, 36.0);
+        if kit::button("RPT Logs")
+            .icon("terminal")
+            .show(ui, rpt_btn)
+            .on_hover_text("Inspect latest Arma 3 .rpt crash & script logs or clean old logs")
+            .clicked()
+        {
+            self.open_rpt_viewer();
+        }
+        toolbar_right = rpt_btn.left() - 8.0;
+        let apps_btn = rect(toolbar_right - 118.0, top, 118.0, 36.0);
+        if kit::button("Custom Apps")
+            .icon("external-link")
+            .show(ui, apps_btn)
+            .on_hover_text("Configure additional apps or scripts to launch alongside Arma 3")
+            .clicked()
+        {
+            self.open_custom_apps();
+        }
+        toolbar_right = apps_btn.left() - 8.0;
         let area = Rect::from_min_max(pos2(body.left(), top + 52.0), body.max);
         let Some(snapshot) = self.external_apps.snapshot.take() else {
             kit::fill(ui, area, kit::colors().surface);
@@ -418,7 +441,7 @@ impl App {
         #[cfg(target_os = "linux")]
         if kit::button("Support Bundle")
             .enabled(idle)
-            .show(ui, rect(996.0 + shift, top, 130.0, 36.0))
+            .show(ui, rect(toolbar_right - 130.0, top, 130.0, 36.0))
             .on_hover_text("Saves checks, logs and settings to Downloads, without passwords")
             .clicked()
         {
@@ -430,6 +453,8 @@ impl App {
                 )
             });
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = toolbar_right;
         let ts_panel = rect(area.left(), area.top(), area.width(), 174.0);
         self.teamspeak_panel(ui, ts_panel, &snapshot.voice);
 

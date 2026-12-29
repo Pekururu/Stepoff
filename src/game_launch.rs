@@ -221,8 +221,12 @@ pub fn launch_with_direct(
     if let Some(status) = child.try_wait().map_err(|error| error.to_string())?
         && !handoff_ok(status)
     {
+        let rpt_hint = crate::rpt::list(Some(&installation))
+            .first()
+            .map(|rpt| format!(" · Latest RPT: {}", rpt.name))
+            .unwrap_or_default();
         return Err(format!(
-            "Arma exited during startup with {status}. See {}",
+            "Arma exited during startup with {status}. See {}{rpt_hint}",
             log.display()
         ));
     }
@@ -333,6 +337,13 @@ fn launch_arguments_full(
         && direct_connect.is_none()
         && let Some(mission) = selected_mission.filter(|value| !value.is_empty())
     {
+        if settings.auto_dev_flags_for_eden {
+            for flag in ["-showScriptErrors", "-filePatching"] {
+                if !arguments.iter().any(|arg| arg.eq_ignore_ascii_case(flag)) {
+                    arguments.push(flag.into());
+                }
+            }
+        }
         arguments.push(mission.to_owned());
     }
     Ok(arguments)
@@ -661,6 +672,22 @@ mod argument_tests {
             Some(r"C:\Users\Pilot\Documents\Arma 3\missions\Op.Altis\mission.sqm")
         );
         assert!(!args.iter().any(|arg| arg.starts_with("-connect=")));
+
+        let dev_settings = LauncherSettings {
+            auto_dev_flags_for_eden: true,
+            ..Default::default()
+        };
+        let eden_args = launch_arguments(
+            &dev_settings,
+            &ordered,
+            None,
+            Some(r"C:\Users\Pilot\Documents\Arma 3\missions\Op.Altis\mission.sqm"),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(eden_args.contains(&"-showScriptErrors".into()));
+        assert!(eden_args.contains(&"-filePatching".into()));
     }
 
     #[test]
