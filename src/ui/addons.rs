@@ -1035,11 +1035,14 @@ impl App {
             kit::colors().secondary,
             Align::Min,
         );
-        let conflicts = self.conflicts();
-        kit::text(
+        let conflicts = self.conflicts_detail();
+        let conflict_label = conflicts
+            .as_ref()
+            .map_or("No conflicts", |(label, _)| label.as_str());
+        let width = kit::text(
             ui,
             footer,
-            conflicts.as_deref().unwrap_or("No conflicts"),
+            conflict_label,
             Font::Medium.id(11.0),
             if conflicts.is_some() {
                 kit::colors().danger
@@ -1048,6 +1051,11 @@ impl App {
             },
             Align::Max,
         );
+        if let Some((_, detail)) = conflicts {
+            let hit = kit::inset_right(footer, 0.0, width.max(80.0), footer.height());
+            ui.interact(hit, ui.id().with("addon-conflicts"), Sense::hover())
+                .on_hover_text(detail);
+        }
     }
 
     fn group_row(

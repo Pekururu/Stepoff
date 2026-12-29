@@ -16,7 +16,7 @@ mod trail;
 mod welcome;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
@@ -925,52 +925,37 @@ impl App {
     }
 
     /// Problems that would stop or degrade this load order.
-    fn conflicts(&self) -> Option<String> {
-        let missing = self.modline.iter().filter(|id| self.is_missing(id)).count();
-        if missing > 0 {
-            return Some(format!("{missing} missing"));
+    pub(super) fn conflicts(&self) -> Option<String> {
+        self.conflicts_detail().map(|(label, _)| label)
+    }
+
+    pub(super) fn conflicts_detail(&self) -> Option<(String, String)> {
+        let missing: Vec<&str> = self
+            .modline
+            .iter()
+            .filter(|id| self.is_missing(id))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            let detail = format!(
+                "Missing from disk ({}):\n{}",
+                missing.len(),
+                missing
+                    .iter()
+                    .take(10)
+                    .map(|id| format!("• {}", id.strip_prefix("path:").unwrap_or(id)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            return Some((format!("{} missing", missing.len()), detail));
         }
-        let mut names = HashSet::new();
-        let mut workshop_ids = HashSet::new();
-        let mut duplicates = 0usize;
-        let mut has_cba = false;
-        let mut needs_cba = false;
-        for addon in self.modline.iter().filter_map(|id| self.addon(id)) {
-            let folder_lower = addon.folder.to_lowercase();
-            let name_lower = addon.name.to_lowercase();
-            let dup_name = !names.insert(folder_lower.clone());
-            let dup_ws = addon
-                .workshop_id
-                .filter(|id| *id > 0)
-                .is_some_and(|id| !workshop_ids.insert(id));
-            if dup_name || dup_ws {
-                duplicates += 1;
-            }
-            if addon.workshop_id == Some(450_814_997)
-                || folder_lower.contains("cba_a3")
-                || name_lower.contains("cba_a3")
-                || name_lower.contains("community base addons")
-            {
-                has_cba = true;
-            }
-            if matches!(
-                addon.workshop_id,
-                Some(463_939_057 | 751_965_892 | 894_678_801)
-            ) || folder_lower == "@ace"
-                || folder_lower == "@acre2"
-                || folder_lower.contains("task_force_radio")
-                || folder_lower.contains("tfar")
-            {
-                needs_cba = true;
-            }
-        }
-        if duplicates > 0 {
-            return Some(kit::count(duplicates, "duplicate"));
-        }
-        if needs_cba && !has_cba {
-            return Some("Missing CBA_A3 dependency".into());
-        }
-        None
+
+        let active: Vec<&DiscoveredAddon> = self
+            .modline
+            .iter()
+            .filter_map(|id| self.addon(id))
+            .collect();
+        conflict_report(&active)
     }
 
     /// Creates or updates a `Server: <name>` addon group matching all locally
@@ -2426,4 +2411,154 @@ fn import_bundle_file(path: &Path, default_dest: &Path) -> Result<String, String
         kit::count(report.added_repos, "repository"),
         kit::count(report.added_servers, "server"),
     ))
+}
+
+/// Checks active addons for duplicate folder names, Workshop-vs-local/repo
+/// duplicates, and missing CBA_A3 dependency. Repacked mods inside custom/repo
+/// folders often reuse a template `meta.cpp` `publishedid`, so shared Workshop
+/// IDs are only flagged when a Steam Workshop mod actually collides with
+/// another source.
+fn conflict_report(active: &[&DiscoveredAddon]) -> Option<(String, String)> {
+    let mut seen_folders: HashMap<String, &DiscoveredAddon> = HashMap::new();
+    let mut duplicates: Vec<String> = Vec::new();
+    let mut has_cba = false;
+    let mut needs_cba = false;
+
+    for &addon in active {
+        let folder_lower = addon.folder.to_lowercase();
+        let name_lower = addon.name.to_lowercase();
+        if let Some(first) = seen_folders.get(&folder_lower) {
+            duplicates.push(format!(
+                "• {} (folder loaded twice: {} and {})",
+                addon_name(addon),
+                first.path,
+                addon.path
+            ));
+        } else {
+            seen_folders.insert(folder_lower.clone(), addon);
+        }
+
+        if addon.workshop_id == Some(450_814_997)
+            || folder_lower.contains("cba")
+            || name_lower.contains("cba_a3")
+            || name_lower.contains("community base addons")
+        {
+            has_cba = true;
+        }
+        if matches!(
+            addon.workshop_id,
+            Some(463_939_057 | 751_965_892 | 894_678_801)
+        ) || folder_lower == "@ace"
+            || folder_lower == "@acre2"
+            || folder_lower.contains("task_force_radio")
+            || folder_lower.contains("tfar")
+        {
+            needs_cba = true;
+        }
+    }
+
+    // Only flag Workshop ID collisions when a Steam Workshop copy is loaded
+    // alongside another source carrying that same unique Workshop ID.
+    let workshop_active: HashMap<u64, &DiscoveredAddon> = active
+        .iter()
+        .copied()
+        .filter(|a| a.source_kind == sources::SourceKind::Workshop)
+        .filter_map(|a| a.workshop_id.filter(|id| *id > 0).map(|id| (id, a)))
+        .collect();
+    if !workshop_active.is_empty() {
+        let mut non_ws_id_counts: HashMap<u64, usize> = HashMap::new();
+        for &addon in active {
+            if addon.source_kind != sources::SourceKind::Workshop
+                && let Some(id) = addon.workshop_id.filter(|id| *id > 0)
+            {
+                *non_ws_id_counts.entry(id).or_default() += 1;
+            }
+        }
+        for &addon in active {
+            if addon.source_kind != sources::SourceKind::Workshop
+                && let Some(id) = addon.workshop_id.filter(|id| *id > 0)
+                && non_ws_id_counts.get(&id).copied().unwrap_or(0) == 1
+                && let Some(ws) = workshop_active.get(&id)
+            {
+                duplicates.push(format!(
+                    "• {} and Workshop {} share Workshop ID {}",
+                    addon_name(addon),
+                    ws.name,
+                    id
+                ));
+            }
+        }
+    }
+
+    if !duplicates.is_empty() {
+        let count = duplicates.len();
+        return Some((
+            kit::count(count, "duplicate"),
+            format!("Duplicate addons active:\n{}", duplicates.join("\n")),
+        ));
+    }
+    if needs_cba && !has_cba {
+        return Some((
+            "Missing CBA_A3 dependency".into(),
+            "Active mods (such as ACE3, TFAR, or ACRE2) usually require CBA_A3.".into(),
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod conflict_tests {
+    use super::*;
+    use crate::sources::SourceKind;
+
+    fn make_addon(
+        folder: &str,
+        name: &str,
+        kind: SourceKind,
+        ws_id: Option<u64>,
+    ) -> DiscoveredAddon {
+        DiscoveredAddon {
+            id: format!("path:/mods/{folder}"),
+            name: name.into(),
+            folder: folder.into(),
+            subfolder: String::new(),
+            path: format!("/mods/{folder}"),
+            source_kind: kind,
+            source_id: "src".into(),
+            workshop_id: ws_id,
+            is_repository: kind == SourceKind::Custom,
+        }
+    }
+
+    #[test]
+    fn repacked_repo_mods_sharing_template_publishedid_are_not_duplicates() {
+        let a = make_addon("@LT_Mods", "LT Mods", SourceKind::Custom, Some(424_190_840));
+        let b = make_addon(
+            "@LT_Mods_Core",
+            "LT Core",
+            SourceKind::Custom,
+            Some(424_190_840),
+        );
+        let c = make_addon(
+            "@LT_CBA_A3",
+            "LT CBA",
+            SourceKind::Custom,
+            Some(450_814_997),
+        );
+        assert!(conflict_report(&[&a, &b, &c]).is_none());
+    }
+
+    #[test]
+    fn workshop_and_repo_copy_of_same_mod_is_flagged_as_duplicate() {
+        let repo_cba = make_addon("@CBA_A3", "CBA_A3", SourceKind::Custom, Some(450_814_997));
+        let ws_cba = make_addon(
+            "450814997",
+            "CBA_A3",
+            SourceKind::Workshop,
+            Some(450_814_997),
+        );
+        let (label, detail) = conflict_report(&[&repo_cba, &ws_cba]).unwrap();
+        assert_eq!(label, "1 duplicate");
+        assert!(detail.contains("450814997"));
+    }
 }
