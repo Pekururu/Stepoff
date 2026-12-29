@@ -344,7 +344,8 @@ pub fn install(ctx: &egui::Context) {
     style.interaction.selectable_labels = false;
     style.interaction.tooltip_delay = 0.25;
     style.spacing.button_padding = vec2(10.0, 6.0);
-    style.spacing.menu_margin = egui::Margin::same(4);
+    style.spacing.menu_margin = egui::Margin::same(8);
+    style.spacing.menu_spacing = 4.0;
     for (text, font) in [
         (egui::TextStyle::Body, Font::Regular.id(12.0)),
         (egui::TextStyle::Button, Font::Medium.id(12.0)),
@@ -983,6 +984,32 @@ pub fn dropdown(
     response
 }
 
+/// Gives popup and context menus comfortable breathing room instead of
+/// egui's cramped default menu spacing (`button_padding = (2, 0)`).
+pub fn style_menu(ui: &mut Ui) {
+    let spacing = &mut ui.style_mut().spacing;
+    spacing.button_padding = vec2(10.0, 5.0);
+    spacing.item_spacing = vec2(8.0, 4.0);
+    spacing.menu_margin = egui::Margin::same(8);
+}
+
+/// Opens a styled context menu on `response` with consistent Stepoff spacing.
+pub fn context_menu(response: &Response, content: impl FnOnce(&mut Ui)) {
+    response.context_menu(|ui| {
+        style_menu(ui);
+        content(ui);
+    });
+}
+
+/// Subtle uppercase section label inside a popup menu, aligned with padded items.
+pub fn menu_section(ui: &mut Ui, title: &str) {
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.weak(crate::i18n::tr(title).as_ref());
+    });
+}
+
 /// Dropdown whose menu lists `options`; returns the newly picked index.
 pub fn select(
     ui: &Ui,
@@ -994,34 +1021,33 @@ pub fn select(
 ) -> Option<usize> {
     let response = dropdown(ui, rect, label, value, status);
     let mut picked = None;
-    egui::Popup::menu(&response)
-        .width(rect.width() - 10.0)
-        .show(|ui| {
-            let menu_width = rect.width() - 10.0;
-            ui.set_min_width(menu_width);
-            let mut draw = |ui: &mut Ui| {
-                for (index, option) in options.iter().enumerate() {
-                    let display = crate::i18n::tr(option);
-                    if ui
-                        .selectable_label(option == value, display.as_ref())
-                        .clicked()
-                    {
-                        picked = Some(index);
-                    }
+    let menu_width = (rect.width() - 18.0).max(160.0);
+    egui::Popup::menu(&response).width(menu_width).show(|ui| {
+        style_menu(ui);
+        ui.set_min_width(menu_width);
+        let mut draw = |ui: &mut Ui| {
+            for (index, option) in options.iter().enumerate() {
+                let display = crate::i18n::tr(option);
+                if ui
+                    .selectable_label(option == value, display.as_ref())
+                    .clicked()
+                {
+                    picked = Some(index);
                 }
-            };
-            if options.len() > 12 {
-                egui::ScrollArea::vertical()
-                    .min_scrolled_height(320.0)
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        ui.set_min_width(menu_width);
-                        draw(ui);
-                    });
-            } else {
-                draw(ui);
             }
-        });
+        };
+        if options.len() > 12 {
+            egui::ScrollArea::vertical()
+                .min_scrolled_height(320.0)
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(menu_width);
+                    draw(ui);
+                });
+        } else {
+            draw(ui);
+        }
+    });
     picked
 }
 

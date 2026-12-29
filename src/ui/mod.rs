@@ -1398,7 +1398,10 @@ impl App {
         self.profile_menu(ui, rect(890.0 + right, 8.0, 150.0, 36.0));
         let tools = kit::icon_button("tools-wrench", "Tools")
             .show(ui, rect(1048.0 + right, 8.0, 34.0, 36.0));
-        egui::Popup::menu(&tools).show(|ui| self.tools_menu(ui));
+        egui::Popup::menu(&tools).show(|ui| {
+            kit::style_menu(ui);
+            self.tools_menu(ui);
+        });
         if kit::icon_button("settings", "Settings")
             .show(ui, rect(1086.0 + right, 8.0, 34.0, 36.0))
             .clicked()
@@ -1408,6 +1411,7 @@ impl App {
         let help =
             kit::icon_button("help-circle", "Help").show(ui, rect(1124.0 + right, 8.0, 34.0, 36.0));
         egui::Popup::menu(&help).show(|ui| {
+            kit::style_menu(ui);
             ui.label(format!("Stepoff {}", env!("CARGO_PKG_VERSION")));
             if ui.button("What's new").clicked() {
                 self.dialog = Some(dialogs::Dialog::News);
@@ -1517,6 +1521,8 @@ impl App {
         );
         let mut picked = None;
         egui::Popup::menu(&response).show(|ui| {
+            kit::style_menu(ui);
+            ui.set_min_width(160.0);
             if ui
                 .selectable_label(current.is_none(), "Default")
                 .on_hover_text("Let Arma use its last profile")
@@ -1801,11 +1807,12 @@ impl App {
         }
         let mut picked_profile = None;
         let active_profile_id = self.profiles.active.clone();
-        let profile_menu_width = (profile_rect.width() - 10.0).max(220.0);
+        let profile_menu_width = (profile_rect.width() - 18.0).max(220.0);
         egui::Popup::menu(&profile_response)
             .align(egui::RectAlign::TOP_START)
             .width(profile_menu_width)
             .show(|ui| {
+                kit::style_menu(ui);
                 ui.set_min_width(profile_menu_width);
                 let mut draw_profiles = |ui: &mut Ui| {
                     for profile in &self.profiles.profiles {
@@ -1881,15 +1888,17 @@ impl App {
         let auto_dev_eden = self.options.settings.auto_dev_flags_for_eden;
         let selected_server = self.selection.selected_server_id.clone();
         let selected_mission = self.selection.selected_mission.clone();
+        let target_menu_width = (target_rect.width() - 18.0).max(260.0);
         egui::Popup::menu(&response)
             .align(egui::RectAlign::TOP_START)
-            .width((target_rect.width() - 10.0).max(260.0))
+            .width(target_menu_width)
             .show(|ui| {
+                kit::style_menu(ui);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
                     .max_height(380.0)
                     .show(ui, |ui| {
-                        ui.set_min_width((target_rect.width() - 10.0).max(260.0));
+                        ui.set_min_width(target_menu_width);
                         let is_main = selected_server.is_none() && selected_mission.is_none();
                         if ui
                             .selectable_label(is_main, crate::i18n::tr("Main menu").as_ref())
@@ -1899,7 +1908,7 @@ impl App {
                         }
                         if !self.options.settings.servers.is_empty() {
                             ui.separator();
-                            ui.weak("SERVERS");
+                            kit::menu_section(ui, "SERVERS");
                             for server in &self.options.settings.servers {
                                 let active = selected_server.as_deref() == Some(&server.id);
                                 if ui.selectable_label(active, server_label(server)).clicked() {
@@ -1908,7 +1917,7 @@ impl App {
                             }
                         }
                         ui.separator();
-                        ui.weak("LOCAL MISSIONS (EDEN EDITOR)");
+                        kit::menu_section(ui, "LOCAL MISSIONS (EDEN EDITOR)");
                         if self.missions.is_empty() {
                             ui.weak("No local missions found for this profile");
                         } else {
@@ -1954,6 +1963,7 @@ impl App {
                         {
                             toggle_eden_dev = Some(dev);
                         }
+                        ui.add_space(4.0);
                     });
             });
         match picked_target {

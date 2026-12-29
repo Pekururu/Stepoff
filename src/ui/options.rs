@@ -262,7 +262,7 @@ impl App {
         if response.clicked() || response.secondary_clicked() {
             self.addon_options.source = Some(source.id.clone());
         }
-        response.context_menu(|ui| {
+        kit::context_menu(&response, |ui| {
             if ui.button("Open folder").clicked() {
                 self.open_path(Path::new(&source.path));
             }

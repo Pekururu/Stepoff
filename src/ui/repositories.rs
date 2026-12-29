@@ -820,7 +820,10 @@ impl App {
             .icon("settings")
             .show(ui, rect(886.0 + shift, top, 126.0, 36.0))
             .on_hover_text("Configure download speed cap and parallel connections");
-        egui::Popup::menu(&limits_btn).show(|ui| self.transfer_limits_menu(ui));
+        egui::Popup::menu(&limits_btn).show(|ui| {
+            kit::style_menu(ui);
+            self.transfer_limits_menu(ui);
+        });
         if kit::button("Check All")
             .icon("refresh")
             .enabled(!self.repositories.saved.is_empty())
@@ -1071,8 +1074,10 @@ impl App {
         let more = kit::icon_button("more-dots", "Repository actions")
             .salt(&saved.id)
             .show(ui, rect(card.right() - 56.0, top + 20.0, 36.0, 32.0));
-        egui::Popup::menu(&more)
-            .show(|ui| self.repository_menu(ui, saved, &modsets, &optional_addons, working));
+        egui::Popup::menu(&more).show(|ui| {
+            kit::style_menu(ui);
+            self.repository_menu(ui, saved, &modsets, &optional_addons, working);
+        });
 
         let mut area = rect(left, top + 146.0, card.width() - 40.0, 40.0);
         if let Some(job) = self.repositories.job.as_ref().filter(|_| working) {
@@ -1141,7 +1146,7 @@ impl App {
 
     fn transfer_limits_menu(&mut self, ui: &mut Ui) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        ui.label("Download speed limit");
+        kit::menu_section(ui, "Download speed limit");
         let current_kbps = self.options.settings.max_download_kbps.filter(|v| *v > 0);
         for (label, kbps) in [
             ("Unlimited", None),
@@ -1158,7 +1163,7 @@ impl App {
             }
         }
         ui.separator();
-        ui.label("Parallel connections");
+        kit::menu_section(ui, "Parallel connections");
         let current_parallel = self.options.settings.max_parallel_downloads.unwrap_or(16);
         for count in [1u8, 2, 4, 8, 16] {
             let label = if count == 16 {
@@ -1443,6 +1448,7 @@ impl App {
                 ui.menu_button(
                     format!("Optional mods ({enabled_count}/{})", optional_addons.len()),
                     |ui| {
+                        kit::style_menu(ui);
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for opt in optional_addons {
                             let mut enabled = saved
@@ -1475,6 +1481,7 @@ impl App {
         }
         ui.add_enabled_ui(!working, |ui| {
             ui.menu_button("Content to sync", |ui| {
+                kit::style_menu(ui);
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 let labels = std::iter::once("All addons")
                     .chain(modsets.iter().map(String::as_str))

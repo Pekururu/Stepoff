@@ -561,7 +561,7 @@ impl App {
                 if response.clicked() {
                     toggle(&mut self.addons.open_sources, &source.id);
                 }
-                response.context_menu(|ui| {
+                kit::context_menu(&response, |ui| {
                     if ui.button("Open folder").clicked() {
                         self.open_path(Path::new(&source.path));
                     }
@@ -658,13 +658,14 @@ impl App {
             toggle(&mut self.addons.open_sources, key);
         }
         if !ids.is_empty() {
-            response.context_menu(|ui| self.add_menu(ui, ids));
+            kit::context_menu(&response, |ui| self.add_menu(ui, ids));
         }
     }
 
     /// Lists the groups that lack some of `addons`.
     fn add_menu(&mut self, ui: &mut Ui, addons: &[String]) {
         ui.menu_button("Add to group", |ui| {
+            kit::style_menu(ui);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let labels = self
                 .groups
@@ -762,7 +763,7 @@ impl App {
             response.on_hover_text("Install this DLC in Steam to use it");
             return;
         }
-        response.context_menu(|ui| {
+        kit::context_menu(&response, |ui| {
             if usable {
                 self.add_menu(ui, ids);
             }
@@ -1165,7 +1166,7 @@ impl App {
             self.addons
                 .ensure_context_selection(GroupItem::Group(group.id.clone()));
         }
-        response.context_menu(|ui| {
+        kit::context_menu(&response, |ui| {
             let selected_groups = self.addons.selected_groups(all_groups);
             if selected_groups.len() > 1 && selected_groups.contains(&group.id) {
                 let label = format!("Delete {} groups", selected_groups.len());
@@ -1353,7 +1354,7 @@ impl App {
                     addon_id: id.clone(),
                 });
             }
-            response.context_menu(|ui| {
+            kit::context_menu(&response, |ui| {
                 let selected_addons = self.addons.selected_addons(all_groups);
                 let is_this_selected = selected_addons
                     .iter()
