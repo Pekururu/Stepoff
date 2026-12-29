@@ -18,7 +18,14 @@ fn uses_battleye(settings: &crate::launcher_options::LauncherSettings) -> bool {
 }
 
 pub fn ready() -> Result<crate::steam::ArmaInstallation, String> {
-    let installation = crate::steam::discover_arma()
+    ready_for(crate::steam::discover_arma().as_ref())
+}
+
+pub fn ready_for(
+    installation: Option<&crate::steam::ArmaInstallation>,
+) -> Result<crate::steam::ArmaInstallation, String> {
+    let installation = installation
+        .cloned()
         .ok_or_else(|| "Arma 3 was not found. Choose its folder in Launcher Options.".to_owned())?;
     if !installation.game_directory.join(GAME).is_file() {
         return Err(format!(
@@ -355,17 +362,78 @@ pub(crate) fn process_running(name: &str) -> bool {
 }
 #[cfg(windows)]
 pub(crate) fn process_running(name: &str) -> bool {
-    use std::os::windows::process::CommandExt;
+    any_process_running(&[name])
+}
 
-    std::process::Command::new("tasklist.exe")
-        .args(["/NH", "/FO", "CSV", "/FI", &format!("IMAGENAME eq {name}")])
-        .creation_flags(0x0800_0000)
-        .output()
-        .is_ok_and(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .to_ascii_lowercase()
-                .contains(&format!("\"{}\"", name.to_ascii_lowercase()))
-        })
+#[cfg(windows)]
+pub(crate) fn any_process_running(names: &[&str]) -> bool {
+    use std::ffi::c_void;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    // SAFETY: Standard Win32 Toolhelp32 snapshot iteration; `dw_size` is initialized
+    // to `size_of::<ProcessEntry32W>()` and the snapshot handle is always closed.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0; 260],
+        };
+        let mut found = false;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let exe = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+                if names.iter().any(|wanted| exe.eq_ignore_ascii_case(wanted)) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
+    }
 }
 #[cfg(target_os = "linux")]
 fn wine_path(path: &Path) -> String {

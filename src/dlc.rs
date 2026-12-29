@@ -1,10 +1,16 @@
 use regex::Regex;
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
+
+static DLC_APPID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""dlcappid"\s+"(\d+)""#).expect("valid DLC app ID regex"));
+static DISABLED_DLC_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""DisabledDLC"\s+"([^"]*)""#).expect("valid DisabledDLC regex"));
 
 #[derive(Clone, Copy)]
 struct DlcDefinition {
@@ -118,7 +124,11 @@ pub fn is_handle(name: &str) -> bool {
 }
 
 pub fn detect() -> DlcDetection {
-    let Some(installation) = crate::steam::discover_arma() else {
+    detect_in(crate::steam::discover_arma().as_ref())
+}
+
+pub fn detect_in(installation: Option<&crate::steam::ArmaInstallation>) -> DlcDetection {
+    let Some(installation) = installation else {
         return DlcDetection {
             game_directory: None,
             manifest_path: None,
@@ -130,14 +140,17 @@ pub fn detect() -> DlcDetection {
     let manifest = fs::read_to_string(&installation.manifest_path).ok();
     let without_manifest = manifest.is_none();
     let manifest = manifest.unwrap_or_default();
-    let game_directory = installation.game_directory;
+    let game_directory = &installation.game_directory;
     let installed_app_ids = installed_dlc_ids(&manifest);
     let disabled_app_ids = disabled_dlc_ids(&manifest);
+    let child_dirs = child_directories_case_insensitive(game_directory);
 
     let dlcs = SELECTABLE_DLC
         .iter()
         .map(|definition| {
-            let directory = find_directory_case_insensitive(&game_directory, definition.directory);
+            let directory = child_dirs
+                .get(&definition.directory.to_ascii_lowercase())
+                .cloned();
             let depot_installed = without_manifest && directory.is_some()
                 || installed_app_ids.contains(&definition.app_id);
             let disabled = disabled_app_ids.contains(&definition.app_id);
@@ -185,15 +198,16 @@ fn catalog_without_installation() -> Vec<DetectedDlc> {
 }
 
 fn installed_dlc_ids(manifest: &str) -> HashSet<u32> {
-    let pattern = Regex::new(r#""dlcappid"\s+"(\d+)""#).expect("valid DLC app ID regex");
-    pattern
+    DLC_APPID_RE
         .captures_iter(manifest)
         .filter_map(|capture| capture[1].parse().ok())
         .collect()
 }
 
 fn disabled_dlc_ids(manifest: &str) -> HashSet<u32> {
-    capture_value(manifest, "DisabledDLC")
+    DISABLED_DLC_RE
+        .captures(manifest)
+        .map(|capture| capture[1].to_owned())
         .into_iter()
         .flat_map(|value| {
             value
@@ -204,25 +218,18 @@ fn disabled_dlc_ids(manifest: &str) -> HashSet<u32> {
         .collect()
 }
 
-fn capture_value(contents: &str, key: &str) -> Option<String> {
-    let pattern = Regex::new(&format!(r#""{}"\s+"([^"]*)""#, regex::escape(key))).ok()?;
-    pattern
-        .captures(contents)
-        .map(|capture| capture[1].to_owned())
-}
-
-fn find_directory_case_insensitive(parent: &Path, expected: &str) -> Option<PathBuf> {
-    fs::read_dir(parent)
-        .ok()?
-        .filter_map(Result::ok)
-        .find_map(|entry| {
-            let is_directory = entry.file_type().ok()?.is_dir();
-            let matches = entry
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(expected);
-            (is_directory && matches).then(|| entry.path())
-        })
+fn child_directories_case_insensitive(parent: &Path) -> HashMap<String, PathBuf> {
+    let mut dirs = HashMap::new();
+    let Ok(entries) = fs::read_dir(parent) else {
+        return dirs;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let key = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            dirs.entry(key).or_insert_with(|| entry.path());
+        }
+    }
+    dirs
 }
 
 #[cfg(test)]

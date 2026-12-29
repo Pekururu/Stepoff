@@ -85,10 +85,15 @@ pub fn teamspeak_running() -> bool {
                     return false;
                 }
                 let proc_dir = entry.path();
-                let Ok(status) = fs::read_to_string(proc_dir.join("status")) else {
+                // Check `cmdline` first so we only open `/proc/<pid>/status` on
+                // matching processes instead of every process on the system.
+                let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) else {
                     return false;
                 };
-                let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) else {
+                if !matches_argv0(&cmdline, &TS3_EXECUTABLES) {
+                    return false;
+                }
+                let Ok(status) = fs::read_to_string(proc_dir.join("status")) else {
                     return false;
                 };
                 matches_live_proc(&status, &cmdline, &TS3_EXECUTABLES)
@@ -96,9 +101,7 @@ pub fn teamspeak_running() -> bool {
     }
     #[cfg(windows)]
     {
-        TS3_EXECUTABLES
-            .iter()
-            .any(|exe| crate::game_launch::process_running(exe))
+        crate::game_launch::any_process_running(&TS3_EXECUTABLES)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -107,15 +110,7 @@ pub fn teamspeak_running() -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn matches_live_proc(status: &str, cmdline: &[u8], expected: &[&str]) -> bool {
-    let is_live = status
-        .lines()
-        .find_map(|line| line.strip_prefix("State:"))
-        .and_then(|rest| rest.trim_start().chars().next())
-        .is_some_and(|state| !matches!(state, 'Z' | 'X'));
-    if !is_live {
-        return false;
-    }
+fn matches_argv0(cmdline: &[u8], expected: &[&str]) -> bool {
     let Some(argv0) = cmdline.split(|&byte| byte == 0).next() else {
         return false;
     };
@@ -127,6 +122,16 @@ fn matches_live_proc(status: &str, cmdline: &[u8], expected: &[&str]) -> bool {
     expected
         .iter()
         .any(|wanted| exe.eq_ignore_ascii_case(wanted))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn matches_live_proc(status: &str, cmdline: &[u8], expected: &[&str]) -> bool {
+    let is_live = status
+        .lines()
+        .find_map(|line| line.strip_prefix("State:"))
+        .and_then(|rest| rest.trim_start().chars().next())
+        .is_some_and(|state| !matches!(state, 'Z' | 'X'));
+    is_live && matches_argv0(cmdline, expected)
 }
 
 /// Locates the native Windows TeamSpeak 3 executable when installed.

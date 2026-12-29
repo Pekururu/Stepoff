@@ -1,10 +1,21 @@
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+static META_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?im)^\s*name\s*=\s*"([^"]+)"\s*;"#).expect("valid name regex"));
+static PUBLISHED_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^\s*publishedid\s*=\s*(\d+)\s*;").expect("valid publishedid regex")
+});
+static MOD_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?im)^\s*version\s*=\s*"([^"]+)"\s*;"#).expect("valid version regex")
+});
 
 /// How far below a source addons are looked for.
 const MAX_DEPTH: usize = 8;
@@ -105,15 +116,28 @@ pub fn add(path: &str) -> Result<Vec<AddonSource>, String> {
 
     let mut config = load()?;
     remove_legacy_automatic_sources(&mut config.sources);
-    if config
-        .sources
-        .iter()
-        .any(|source| same_path(Path::new(&source.path), &canonical))
+    upsert_source(&mut config.sources, &canonical)?;
+    save(&config)?;
+    drop(_config_lock);
+    list()
+}
+
+fn upsert_source(sources: &mut Vec<StoredSource>, canonical: &Path) -> Result<(), String> {
+    if let Some(existing) = sources
+        .iter_mut()
+        .find(|source| same_path(Path::new(&source.path), canonical))
     {
-        return Err("this addon search directory is already configured".into());
+        if !existing.enabled {
+            existing.enabled = true;
+            return Ok(());
+        }
+        return Err(format!(
+            "{} is already configured",
+            display_source_path(canonical)
+        ));
     }
 
-    let kind = classify_selected_source(&canonical);
+    let kind = classify_selected_source(canonical);
     let name = match kind {
         SourceKind::Game => "Arma 3 directory".to_owned(),
         SourceKind::Workshop => "Steam Workshop".to_owned(),
@@ -128,16 +152,14 @@ pub fn add(path: &str) -> Result<Vec<AddonSource>, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    config.sources.push(StoredSource {
+    sources.push(StoredSource {
         id: format!("custom-{stamp:x}"),
         name,
         path: canonical.to_string_lossy().into_owned(),
         kind,
         enabled: true,
     });
-    save(&config)?;
-    drop(_config_lock);
-    list()
+    Ok(())
 }
 
 pub fn add_workshop() -> Result<Vec<AddonSource>, String> {
@@ -164,12 +186,18 @@ pub fn plan_workshop() -> Result<(), String> {
 /// the first subscription, so until then the plan stays. It happens once: who
 /// removes the folder later is not given it again.
 pub fn connect_workshop() -> Result<(), String> {
+    connect_workshop_with(crate::steam::discover_arma().as_ref())
+}
+
+pub fn connect_workshop_with(
+    installation: Option<&crate::steam::ArmaInstallation>,
+) -> Result<(), String> {
     let planned = || -> Result<bool, String> {
         let _config_lock = crate::persistence::lock(&config_path()?)?;
         Ok(load()?.connect_workshop)
     };
-    let Some(folder) = crate::steam::discover_arma()
-        .map(|arma| arma.workshop_directory)
+    let Some(folder) = installation
+        .map(|arma| &arma.workshop_directory)
         .filter(|folder| folder.is_dir())
     else {
         return Ok(());
@@ -189,7 +217,8 @@ pub fn connect_workshop() -> Result<(), String> {
     save(&config)
 }
 
-pub fn catalog() -> Result<Vec<DiscoveredAddon>, String> {
+/// Discovers addons and inspects every source in a single filesystem pass.
+pub fn scan() -> Result<(Vec<DiscoveredAddon>, Vec<AddonSource>), String> {
     let _config_lock = crate::persistence::lock(&config_path()?)?;
     let mut config = load()?;
     if remove_legacy_automatic_sources(&mut config.sources) {
@@ -202,55 +231,84 @@ pub fn catalog() -> Result<Vec<DiscoveredAddon>, String> {
         .filter_map(|repository| fs::canonicalize(&repository.destination).ok())
         .collect::<Vec<_>>();
     let effective = effective_sources(config.sources, &repositories);
+    let others = paths(&effective);
 
     let mut discovered = Vec::new();
+    let mut inspected = Vec::with_capacity(effective.len());
     let mut identities = HashSet::new();
-    let others = paths(&effective);
-    for source in effective
-        .iter()
-        .filter(|source| source.enabled && containing(source, &effective).is_none())
-    {
+    for source in &effective {
         let root = Path::new(&source.path);
-        let Ok(mod_roots) = discover_mod_roots(root, source.kind, &others) else {
-            continue;
-        };
-        for mod_root in mod_roots {
-            let canonical = fs::canonicalize(&mod_root).unwrap_or_else(|_| mod_root.clone());
-            let folder = mod_root
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or("Unnamed addon")
-                .to_owned();
-            let subfolder = mod_root
-                .strip_prefix(root)
-                .ok()
-                .and_then(Path::parent)
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let workshop_id = (source.kind == SourceKind::Workshop)
-                .then(|| folder.parse::<u64>().ok())
-                .flatten()
-                .or_else(|| metadata_workshop_id(&mod_root));
-            let identity = addon_identity(source.kind, workshop_id, &canonical);
-            if !identities.insert(identity) {
-                continue;
+        let part_of = containing(source, &effective).map(|outer| outer.name.clone());
+        let (status, addon_count) = if !source.enabled {
+            (SourceStatus::Disabled, 0)
+        } else if !root.is_dir() {
+            (SourceStatus::Missing, 0)
+        } else if part_of.is_some() {
+            (SourceStatus::Ready, 0)
+        } else {
+            match discover_mod_roots(root, source.kind, &others) {
+                Ok(mod_roots) => {
+                    let count = mod_roots.len();
+                    for mod_root in mod_roots {
+                        let canonical =
+                            fs::canonicalize(&mod_root).unwrap_or_else(|_| mod_root.clone());
+                        let folder = mod_root
+                            .file_name()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("Unnamed addon")
+                            .to_owned();
+                        let subfolder = mod_root
+                            .strip_prefix(root)
+                            .ok()
+                            .and_then(Path::parent)
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let (meta_name, meta_workshop_id) = read_mod_metadata(&canonical);
+                        let workshop_id = (source.kind == SourceKind::Workshop)
+                            .then(|| folder.parse::<u64>().ok())
+                            .flatten()
+                            .or(meta_workshop_id);
+                        let identity = addon_identity(source.kind, workshop_id, &canonical);
+                        if !identities.insert(identity) {
+                            continue;
+                        }
+                        let name = meta_name.unwrap_or_else(|| folder.clone());
+                        let is_repository =
+                            addon_is_repository(source.kind, &canonical, &repository_roots);
+                        discovered.push(DiscoveredAddon {
+                            id: format!("path:{}", canonical.to_string_lossy()),
+                            name,
+                            folder,
+                            subfolder,
+                            path: canonical.to_string_lossy().into_owned(),
+                            source_kind: source.kind,
+                            source_id: source.id.clone(),
+                            workshop_id,
+                            is_repository,
+                        });
+                    }
+                    (SourceStatus::Ready, count)
+                }
+                Err(()) => (SourceStatus::Unreadable, 0),
             }
-            let name = metadata_name(&canonical).unwrap_or_else(|| folder.clone());
-            let is_repository = addon_is_repository(source.kind, &canonical, &repository_roots);
-            discovered.push(DiscoveredAddon {
-                id: format!("path:{}", canonical.to_string_lossy()),
-                name,
-                folder,
-                subfolder,
-                path: canonical.to_string_lossy().into_owned(),
-                source_kind: source.kind,
-                source_id: source.id.clone(),
-                workshop_id,
-                is_repository,
-            });
-        }
+        };
+        inspected.push(AddonSource {
+            id: source.id.clone(),
+            name: source.name.clone(),
+            path: source.path.clone(),
+            kind: source.kind,
+            enabled: source.enabled,
+            status,
+            addon_count,
+            managed_by_repository: source.id.starts_with("repository:"),
+            part_of,
+        });
     }
-    Ok(discovered)
+    Ok((discovered, inspected))
+}
+
+pub fn catalog() -> Result<Vec<DiscoveredAddon>, String> {
+    scan().map(|(catalog, _)| catalog)
 }
 
 fn effective_sources(
@@ -491,29 +549,54 @@ fn child_directory(parent: &Path, expected: &str) -> Option<PathBuf> {
         })
 }
 
-fn metadata_name(mod_root: &Path) -> Option<String> {
-    let pattern = regex::Regex::new(r#"(?im)^\s*name\s*=\s*"([^"]+)"\s*;"#).ok()?;
-    for file_name in ["meta.cpp", "mod.cpp"] {
-        let Some(path) = child_file(mod_root, file_name) else {
-            continue;
-        };
-        let contents = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
-        if let Some(name) = pattern
-            .captures(&contents)
-            .map(|capture| capture[1].trim().to_owned())
-            && !name.is_empty()
-        {
-            return Some(name);
+/// Reads `meta.cpp` and `mod.cpp` (if present) in a single directory scan.
+fn read_mod_metadata(mod_root: &Path) -> (Option<String>, Option<u64>) {
+    let mut meta_path = None;
+    let mut mod_path = None;
+    if let Ok(entries) = fs::read_dir(mod_root) {
+        for entry in entries.filter_map(Result::ok) {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.eq_ignore_ascii_case("meta.cpp") {
+                meta_path = Some(entry.path());
+            } else if name.eq_ignore_ascii_case("mod.cpp") {
+                mod_path = Some(entry.path());
+            }
+            if meta_path.is_some() && mod_path.is_some() {
+                break;
+            }
         }
     }
-    None
-}
-
-fn metadata_workshop_id(mod_root: &Path) -> Option<u64> {
-    let path = child_file(mod_root, "meta.cpp")?;
-    let contents = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
-    let pattern = regex::Regex::new(r"(?im)^\s*publishedid\s*=\s*(\d+)\s*;").ok()?;
-    pattern.captures(&contents)?.get(1)?.as_str().parse().ok()
+    let meta_contents = meta_path
+        .as_deref()
+        .and_then(|path| fs::read(path).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let workshop_id = meta_contents.as_deref().and_then(|contents| {
+        PUBLISHED_ID_RE
+            .captures(contents)?
+            .get(1)?
+            .as_str()
+            .parse()
+            .ok()
+    });
+    let mut name = meta_contents.as_deref().and_then(|contents| {
+        let value = META_NAME_RE.captures(contents)?[1].trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    });
+    if name.is_none()
+        && let Some(path) = mod_path
+        && let Ok(bytes) = fs::read(path)
+    {
+        let contents = String::from_utf8_lossy(&bytes);
+        name = META_NAME_RE.captures(&contents).and_then(|capture| {
+            let value = capture[1].trim().to_owned();
+            (!value.is_empty()).then_some(value)
+        });
+    }
+    (name, workshop_id)
 }
 
 fn child_file(parent: &Path, expected: &str) -> Option<PathBuf> {
@@ -544,8 +627,7 @@ pub fn folder_size(path: &Path) -> u64 {
 /// The `version` a mod states in its `mod.cpp`. Many mods state none.
 pub fn addon_version(mod_root: &Path) -> Option<String> {
     let contents = fs::read(child_file(mod_root, "mod.cpp")?).ok()?;
-    let pattern = regex::Regex::new(r#"(?im)^\s*version\s*=\s*"([^"]+)"\s*;"#).ok()?;
-    let version = pattern
+    let version = MOD_VERSION_RE
         .captures(&String::from_utf8_lossy(&contents))?
         .get(1)?
         .as_str()
@@ -574,6 +656,17 @@ fn classify_selected_source(path: &Path) -> SourceKind {
         SourceKind::Workshop
     } else {
         SourceKind::Custom
+    }
+}
+
+fn display_source_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        crate::game_launch::clean_windows_path(&path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        path.display().to_string()
     }
 }
 
@@ -633,6 +726,30 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert!(!sources[0].enabled);
         assert!(!inspect(&sources[0], &[]).managed_by_repository);
+    }
+
+    #[test]
+    fn re_enables_disabled_source_and_reports_path_when_already_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let mods_dir = temp.path().join("LOCAL_DEV");
+        fs::create_dir_all(&mods_dir).unwrap();
+        let canonical = fs::canonicalize(&mods_dir).unwrap();
+        let mut sources = Vec::new();
+
+        upsert_source(&mut sources, &canonical).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].enabled);
+
+        // Already enabled -> clear error naming the path.
+        let err = upsert_source(&mut sources, &canonical).unwrap_err();
+        assert!(err.contains("LOCAL_DEV"), "expected path in error: {err}");
+        assert!(err.contains("already configured"), "{err}");
+
+        // Disabled -> re-adding re-enables cleanly instead of erroring.
+        sources[0].enabled = false;
+        upsert_source(&mut sources, &canonical).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].enabled);
     }
 
     #[test]

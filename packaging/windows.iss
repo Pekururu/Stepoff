@@ -19,6 +19,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
 OutputBaseFilename=stepoff-windows-x86_64-setup
+Compression=lzma2/ultra64
+SolidCompression=yes
 SetupIconFile=..\assets\logo\stepoff.ico
 UninstallDisplayIcon={app}\stepoff.exe
 ; Colors and font follow src/ui/kit.rs. wizard.png is wizard.svg at 534 px wide,
@@ -32,15 +34,13 @@ DisableWelcomePage=no
 DisableReadyPage=yes
 
 [LangOptions]
-DialogFontName=Inter
-WelcomeFontName=Inter SemiBold
+DialogFontName=Segoe UI
+WelcomeFontName=Segoe UI Semibold
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 
 [Files]
-Source: "..\assets\fonts\Inter-Regular.ttf"; Flags: dontcopy
-Source: "..\assets\fonts\Inter-SemiBold.ttf"; Flags: dontcopy
 Source: "{#AppBinary}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\fonts\*-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -54,7 +54,6 @@ Filename: "{app}\stepoff.exe"; Description: "{cm:LaunchProgram,Stepoff}"; Flags:
 
 [Code]
 const
-  FR_PRIVATE = $10;
   UNINSTALL_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Stepoff_is1';
   ACCENT = $47B5FF; // Colors here are $bbggrr.
   CANVAS = $181714;
@@ -62,15 +61,6 @@ const
 
 var
   NextFace, ProgressTrack, ProgressFill: TPanel;
-
-function AddFontResourceEx(FileName: String; Flags: DWORD; Reserved: Integer): Integer;
-  external 'AddFontResourceExW@gdi32.dll stdcall';
-
-procedure LoadFont(const Name: String);
-begin
-  ExtractTemporaryFile(Name);
-  AddFontResourceEx(ExpandConstant('{tmp}\') + Name, FR_PRIVATE, 0);
-end;
 
 // Shows Stepoff's own installer window. False when it could not open.
 function ShowOwnWindow: Boolean;
@@ -88,18 +78,14 @@ begin
     '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
-// Runs before the wizard is created. Without the fonts it uses Segoe UI.
+// Runs before the wizard is created. Falls back to Segoe UI if our window cannot open.
 function InitializeSetup: Boolean;
 begin
   Result := True;
   if WizardSilent then
     Exit;
   if ShowOwnWindow then
-    Result := False
-  else begin
-    LoadFont('Inter-Regular.ttf');
-    LoadFont('Inter-SemiBold.ttf');
-  end;
+    Result := False;
 end;
 
 // Windows' list of apps opens Stepoff's own uninstaller window. The quiet
@@ -132,7 +118,7 @@ end;
 procedure InitializeWizard;
 begin
   NextFace := ColorPanel(WizardForm.NextButton.Parent, ACCENT);
-  NextFace.Font.Name := 'Inter SemiBold';
+  NextFace.Font.Name := 'Segoe UI Semibold';
   NextFace.Font.Color := CANVAS;
   NextFace.OnClick := @NextFaceClick;
 

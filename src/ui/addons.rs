@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
 };
 
@@ -25,6 +25,29 @@ pub(super) enum GroupItem {
 }
 
 #[derive(Default)]
+struct ViewCache {
+    /// Catalog version `folder_keys` and `source_trees` were built from.
+    tree_version: u64,
+    folder_keys: HashSet<String>,
+    source_trees: HashMap<String, Vec<TreeNode>>,
+    /// Catalog version, sort settings, and (for size sort) measures version
+    /// that `flat_entries` was built from.
+    flat_key: Option<(u64, Sort, bool, u64)>,
+    flat_entries: Vec<Entry>,
+}
+
+enum TreeNode {
+    Addon(Entry),
+    Folder {
+        key: String,
+        name: String,
+        note: String,
+        ids: Vec<String>,
+        children: Vec<TreeNode>,
+    },
+}
+
+#[derive(Default)]
 pub(super) struct State {
     /// Sources by ID, and folders in them by `folder_key`.
     pub open_sources: HashSet<String>,
@@ -38,6 +61,7 @@ pub(super) struct State {
     descending: bool,
     /// Addon to scroll to, set when search jumps to it.
     reveal: bool,
+    cache: ViewCache,
 }
 
 impl State {
@@ -47,11 +71,17 @@ impl State {
     }
 
     pub fn is_group_selected(&self, group_id: &str) -> bool {
+        if self.group_selection.is_empty() {
+            return false;
+        }
         self.group_selection
             .contains(&GroupItem::Group(group_id.to_owned()))
     }
 
     pub fn is_addon_selected(&self, group_id: &str, addon_id: &str) -> bool {
+        if self.group_selection.is_empty() {
+            return false;
+        }
         self.group_selection.contains(&GroupItem::Addon {
             group_id: group_id.to_owned(),
             addon_id: addon_id.to_owned(),
@@ -141,6 +171,9 @@ impl State {
     }
 
     pub fn prune_group_selection(&mut self, groups: &[AddonGroup]) {
+        if self.group_selection.is_empty() && self.group_anchor.is_none() {
+            return;
+        }
         let exists = |item: &GroupItem| match item {
             GroupItem::Group(group_id) => groups.iter().any(|group| group.id == *group_id),
             GroupItem::Addon { group_id, addon_id } => groups
@@ -230,7 +263,41 @@ pub(super) fn panes(area: Rect) -> (Rect, Rect) {
 }
 
 impl App {
+    fn ensure_tree_cache(&mut self) {
+        if self.addons.cache.tree_version == self.catalog_version
+            && !self.addons.cache.folder_keys.is_empty()
+        {
+            return;
+        }
+        let mut folders = self
+            .sources
+            .iter()
+            .map(|source| source.id.clone())
+            .chain(self.catalog.iter().flat_map(folder_keys))
+            .collect::<HashSet<_>>();
+        folders.insert(DLC_FOLDER.to_owned());
+
+        let mut by_source: HashMap<&str, Vec<&DiscoveredAddon>> = HashMap::new();
+        for addon in &self.catalog {
+            by_source
+                .entry(addon.source_id.as_str())
+                .or_default()
+                .push(addon);
+        }
+        let mut source_trees = HashMap::with_capacity(by_source.len());
+        for (source_id, addons) in by_source {
+            source_trees.insert(
+                source_id.to_owned(),
+                build_tree_nodes(source_id, "", 0, &addons),
+            );
+        }
+        self.addons.cache.folder_keys = folders;
+        self.addons.cache.source_trees = source_trees;
+        self.addons.cache.tree_version = self.catalog_version;
+    }
+
     pub(super) fn addons_screen(&mut self, ui: &mut Ui, body: Rect) {
+        self.ensure_tree_cache();
         self.addons_toolbar(ui, body);
         let (left, right) = panes(Rect::from_min_max(
             pos2(body.left(), body.top() + 52.0),
@@ -303,13 +370,11 @@ impl App {
             }
             self.save_selection(selection);
         }
-        let sources = self.sources.iter().map(|source| source.id.clone());
-        let folders = sources
-            .chain(self.catalog.iter().flat_map(folder_keys))
-            .chain([DLC_FOLDER.to_owned()])
-            .collect::<HashSet<_>>();
         let expanded = self.addons.open_groups.len() >= self.groups.len()
-            && folders
+            && self
+                .addons
+                .cache
+                .folder_keys
                 .iter()
                 .all(|key| self.addons.open_sources.contains(key));
         let label = if expanded {
@@ -327,7 +392,7 @@ impl App {
                 self.addons
                     .open_groups
                     .extend(self.groups.iter().map(|group| group.id.clone()));
-                self.addons.open_sources = folders;
+                self.addons.open_sources = self.addons.cache.folder_keys.clone();
             }
         }
         if kit::button("Modsets")
@@ -458,7 +523,8 @@ impl App {
                 "Add one in Addon Options, or add a repository.",
             );
         }
-        let sources = self.sources.clone();
+        let sources = std::mem::take(&mut self.sources);
+        let source_trees = std::mem::take(&mut self.addons.cache.source_trees);
         kit::scroll(ui, area, "source-tree", |ui| {
             self.dlc_folder(ui, dlc_open);
             for source in sources.iter().filter(|source| source.part_of.is_none()) {
@@ -500,17 +566,13 @@ impl App {
                         self.open_path(Path::new(&source.path));
                     }
                 });
-                if open {
-                    let addons = self
-                        .catalog
-                        .iter()
-                        .filter(|addon| addon.source_id == source.id)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    self.tree_folder(ui, &source.id, "", 0, &addons);
+                if open && let Some(nodes) = source_trees.get(&source.id) {
+                    self.render_tree_nodes(ui, 0, nodes);
                 }
             }
         });
+        self.addons.cache.source_trees = source_trees;
+        self.sources = sources;
     }
 
     /// The DLC of the game, above the folders with mods.
@@ -533,46 +595,24 @@ impl App {
         }
     }
 
-    /// What is in the folder `path` of a source: addons and folders together by
-    /// name, as in Arma3Sync. `addons` are all those in it at any depth.
-    fn tree_folder(
-        &mut self,
-        ui: &mut Ui,
-        source: &str,
-        path: &str,
-        depth: usize,
-        addons: &[DiscoveredAddon],
-    ) {
-        let mut entries = BTreeMap::<(String, bool), (String, Vec<DiscoveredAddon>)>::new();
-        for addon in addons {
-            let below = Path::new(&addon.subfolder).components().nth(depth);
-            let name = below.map_or_else(
-                || addon.folder.clone(),
-                |part| part.as_os_str().to_string_lossy().into_owned(),
-            );
-            entries
-                .entry((name.to_lowercase(), below.is_some()))
-                .or_insert_with(|| (name, Vec::new()))
-                .1
-                .push(addon.clone());
-        }
-        for ((_, is_folder), (name, addons)) in entries {
-            if !is_folder {
-                for addon in &addons {
-                    self.tree_addon(ui, &addon.into(), depth);
+    fn render_tree_nodes(&mut self, ui: &mut Ui, depth: usize, nodes: &[TreeNode]) {
+        for node in nodes {
+            match node {
+                TreeNode::Addon(entry) => self.tree_addon(ui, entry, depth),
+                TreeNode::Folder {
+                    key,
+                    name,
+                    note,
+                    ids,
+                    children,
+                } => {
+                    let open = self.addons.open_sources.contains(key);
+                    let indent = INDENT * (depth + 1) as f32;
+                    self.folder_row(ui, key, name, indent, open, note, ids);
+                    if open {
+                        self.render_tree_nodes(ui, depth + 1, children);
+                    }
                 }
-                continue;
-            }
-            let path = Path::new(path).join(&name).to_string_lossy().into_owned();
-            let key = folder_key(source, &path);
-            let open = self.addons.open_sources.contains(&key);
-            let indent = INDENT * (depth + 1) as f32;
-            let note = kit::count(addons.len(), "addon");
-            let ids = addons.iter().map(|addon| addon.id.clone());
-            let ids = ids.collect::<Vec<_>>();
-            self.folder_row(ui, &key, &name, indent, open, &note, &ids);
-            if open {
-                self.tree_folder(ui, source, &path, depth + 1, &addons);
             }
         }
     }
@@ -610,7 +650,7 @@ impl App {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, name)
         });
-        if !ids.is_empty() {
+        if !ids.is_empty() && (response.dragged() || response.drag_started()) {
             let ids = ids.to_vec();
             drag_row(ui, &response, name, DraggedAddons { ids, from: None });
         }
@@ -706,7 +746,7 @@ impl App {
         let ids = std::slice::from_ref(&addon.id);
         // A DLC that is not installed would only stop the game from starting.
         let usable = !self.is_missing(&addon.id);
-        if usable {
+        if usable && (response.dragged() || response.drag_started()) {
             let ids = ids.to_vec();
             drag_row(
                 ui,
@@ -804,23 +844,40 @@ impl App {
                 }
             }
         }
-        let dlcs = self.dlc.dlcs.iter().map(Entry::from);
-        let mut addons = self
-            .catalog
-            .iter()
-            .map(Entry::from)
-            .chain(dlcs)
-            .collect::<Vec<_>>();
-        match self.addons.sort {
-            Sort::Name => addons.sort_by_cached_key(|addon| addon.name.to_lowercase()),
-            Sort::Source => addons.sort_by_cached_key(|addon| self.source_name(&addon.source_id)),
-            Sort::Size => {
-                addons.sort_by_key(|addon| self.measures.get(&addon.id).map_or(0, |item| item.size))
+        let size_version = if self.addons.sort == Sort::Size {
+            self.measures_version
+        } else {
+            0
+        };
+        let cache_key = (
+            self.catalog_version,
+            self.addons.sort,
+            self.addons.descending,
+            size_version,
+        );
+        if self.addons.cache.flat_key != Some(cache_key) {
+            let dlcs = self.dlc.dlcs.iter().map(Entry::from);
+            let mut addons = self
+                .catalog
+                .iter()
+                .map(Entry::from)
+                .chain(dlcs)
+                .collect::<Vec<_>>();
+            match self.addons.sort {
+                Sort::Name => addons.sort_by_cached_key(|addon| addon.name.to_lowercase()),
+                Sort::Source => {
+                    addons.sort_by_cached_key(|addon| self.source_name(&addon.source_id))
+                }
+                Sort::Size => addons
+                    .sort_by_key(|addon| self.measures.get(&addon.id).map_or(0, |item| item.size)),
             }
+            if self.addons.descending {
+                addons.reverse();
+            }
+            self.addons.cache.flat_entries = addons;
+            self.addons.cache.flat_key = Some(cache_key);
         }
-        if self.addons.descending {
-            addons.reverse();
-        }
+        let addons = std::mem::take(&mut self.addons.cache.flat_entries);
         let list = Rect::from_min_max(pos2(area.left(), area.top() + 30.0), area.max);
         kit::scroll(ui, list, "addon-list", |ui| {
             for addon in &addons {
@@ -877,6 +934,7 @@ impl App {
                 self.addon_interaction(ui, addon, response);
             }
         });
+        self.addons.cache.flat_entries = addons;
     }
 
     fn groups_pane(&mut self, ui: &mut Ui, pane: Rect) {
@@ -904,7 +962,7 @@ impl App {
             pos2(pane.right(), pane.bottom() - 36.0),
         );
         let mut action = None;
-        let groups = self.groups.clone();
+        let groups = std::mem::take(&mut self.groups);
         self.addons.prune_group_selection(&groups);
         if groups.is_empty() {
             empty(
@@ -919,13 +977,13 @@ impl App {
             // Where each group starts, and where the last one ends.
             let mut edges = vec![ui.cursor().top()];
             for (index, group) in groups.iter().enumerate() {
-                self.group_row(ui, group, index, total_groups, &mut action);
+                self.group_row(ui, &groups, group, index, total_groups, &mut action);
                 edges.push(ui.cursor().top());
             }
             if egui::DragAndDrop::has_payload_of_type::<DraggedAddons>(ui.ctx()) {
                 drag_scroll(ui, list);
             }
-            if let Some((from, to)) = self.group_drop(ui, list, &edges) {
+            if let Some((from, to)) = group_drop(&groups, ui, list, &edges) {
                 action = Some(GroupAction::Move(from, to));
             }
         });
@@ -950,6 +1008,7 @@ impl App {
                 self.addons.clear_group_selection();
             }
         }
+        self.groups = groups;
         if let Some(action) = action {
             self.group_action(action);
         }
@@ -991,31 +1050,10 @@ impl App {
         );
     }
 
-    /// Shows where a dragged group would land between the `edges` of the groups,
-    /// and returns the move once it is dropped.
-    fn group_drop(&self, ui: &Ui, list: Rect, edges: &[f32]) -> Option<(usize, usize)> {
-        let dragged = egui::DragAndDrop::payload::<DraggedGroup>(ui.ctx())?;
-        let pointer = drag_scroll(ui, list)?;
-        let from = self.groups.iter().position(|item| item.id == dragged.0)?;
-        let distance = |gap: usize| (edges[gap] - pointer.y).abs();
-        let gap = (0..edges.len()).min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
-        let to = if gap > from { gap - 1 } else { gap };
-        if to == from {
-            return None;
-        }
-        let y = (edges[gap] - 2.0).max(list.top());
-        kit::fill(
-            ui,
-            rect(list.left(), y, list.width(), 2.0),
-            kit::colors().accent,
-        );
-        ui.input(|input| input.pointer.any_released())
-            .then_some((from, to))
-    }
-
     fn group_row(
         &mut self,
         ui: &mut Ui,
+        all_groups: &[AddonGroup],
         group: &AddonGroup,
         group_index: usize,
         total_groups: usize,
@@ -1027,7 +1065,9 @@ impl App {
         let (ticked, total) = (self.selection.enabled_count(group), group.addon_ids.len());
         let partial = active && ticked < total;
         let (row, response) = kit::row(ui, 39.0, Sense::click_and_drag());
-        drag_row(ui, &response, &group.name, DraggedGroup(group.id.clone()));
+        if response.dragged() || response.drag_started() {
+            drag_row(ui, &response, &group.name, DraggedGroup(group.id.clone()));
+        }
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, &group.name)
         });
@@ -1117,12 +1157,12 @@ impl App {
             self.addons
                 .ensure_context_selection(GroupItem::Group(group.id.clone()));
         }
-        let selected_groups = self.addons.selected_groups(&self.groups);
         response.context_menu(|ui| {
+            let selected_groups = self.addons.selected_groups(all_groups);
             if selected_groups.len() > 1 && selected_groups.contains(&group.id) {
                 let label = format!("Delete {} groups", selected_groups.len());
                 if ui.button(label).clicked() {
-                    *action = Some(GroupAction::DeleteGroups(selected_groups.clone()));
+                    *action = Some(GroupAction::DeleteGroups(selected_groups));
                 }
             } else {
                 if ui
@@ -1153,48 +1193,50 @@ impl App {
             return;
         }
         for (index, id) in group.addon_ids.iter().enumerate() {
-            let item = GroupItem::Addon {
-                group_id: group.id.clone(),
-                addon_id: id.clone(),
-            };
             let selected = self.addons.is_addon_selected(&group.id, id);
-            let label = self.addon_label(id);
             let (row, response) = kit::row(ui, 37.0, Sense::click_and_drag());
+            let visible = ui.is_rect_visible(row);
+            let dragging = response.dragged() || response.drag_started();
+            let label = (visible || dragging).then(|| self.addon_label(id));
             response.widget_info(|| {
+                let text = label.clone().unwrap_or_else(|| self.addon_label(id));
                 egui::WidgetInfo::selected(
                     egui::WidgetType::Button,
                     true,
                     selected,
-                    format!("Select {label} in {}", group.name),
+                    format!("Select {text} in {}", group.name),
                 )
             });
-            let drag_ids = if selected {
-                let ids = self
-                    .addons
-                    .selected_addons_in_group(&group.id, &group.addon_ids);
-                if ids.is_empty() {
-                    vec![id.clone()]
+            if dragging {
+                let drag_ids = if selected {
+                    let ids = self
+                        .addons
+                        .selected_addons_in_group(&group.id, &group.addon_ids);
+                    if ids.is_empty() {
+                        vec![id.clone()]
+                    } else {
+                        ids
+                    }
                 } else {
-                    ids
-                }
-            } else {
-                vec![id.clone()]
-            };
-            let drag_label = if drag_ids.len() > 1 {
-                kit::count(drag_ids.len(), "addon")
-            } else {
-                label.clone()
-            };
-            drag_row(
-                ui,
-                &response,
-                &drag_label,
-                DraggedAddons {
-                    ids: drag_ids,
-                    from: Some(group.id.clone()),
-                },
-            );
-            if ui.is_rect_visible(row) {
+                    vec![id.clone()]
+                };
+                let drag_label = if drag_ids.len() > 1 {
+                    kit::count(drag_ids.len(), "addon")
+                } else {
+                    label.clone().unwrap_or_else(|| self.addon_label(id))
+                };
+                drag_row(
+                    ui,
+                    &response,
+                    &drag_label,
+                    DraggedAddons {
+                        ids: drag_ids,
+                        from: Some(group.id.clone()),
+                    },
+                );
+            }
+            if visible {
+                let label = label.as_deref().unwrap_or_default();
                 kit::row_background(ui, row, selected, false, response.hovered());
                 if active {
                     let bar = rect(row.left(), row.top(), 2.0, row.height());
@@ -1219,7 +1261,7 @@ impl App {
                         pos2(row.left() + 81.0, row.top()),
                         pos2(row.left() + 280.0, row.bottom()),
                     ),
-                    &label,
+                    label,
                     Font::Medium.id(12.0),
                     if missing {
                         kit::colors().danger
@@ -1285,22 +1327,29 @@ impl App {
                 }
             }
             if action.is_none() && response.clicked() {
+                let item = GroupItem::Addon {
+                    group_id: group.id.clone(),
+                    addon_id: id.clone(),
+                };
                 if modifiers.shift {
-                    *action = Some(GroupAction::SelectRange(item.clone()));
+                    *action = Some(GroupAction::SelectRange(item));
                 } else if modifiers.command {
-                    *action = Some(GroupAction::ToggleSelect(item.clone()));
+                    *action = Some(GroupAction::ToggleSelect(item));
                 } else {
-                    *action = Some(GroupAction::Select(item.clone()));
+                    *action = Some(GroupAction::Select(item));
                 }
             }
             if response.secondary_clicked() {
-                self.addons.ensure_context_selection(item.clone());
+                self.addons.ensure_context_selection(GroupItem::Addon {
+                    group_id: group.id.clone(),
+                    addon_id: id.clone(),
+                });
             }
-            let selected_addons = self.addons.selected_addons(&self.groups);
-            let is_this_selected = selected_addons
-                .iter()
-                .any(|(group_id, addon_id)| group_id == &group.id && addon_id == id);
             response.context_menu(|ui| {
+                let selected_addons = self.addons.selected_addons(all_groups);
+                let is_this_selected = selected_addons
+                    .iter()
+                    .any(|(group_id, addon_id)| group_id == &group.id && addon_id == id);
                 if selected_addons.len() > 1 && is_this_selected {
                     let distinct_groups = selected_addons
                         .iter()
@@ -1315,7 +1364,7 @@ impl App {
                     let menu_label =
                         format!("Remove {} addons from {target}", selected_addons.len());
                     if ui.button(menu_label).clicked() {
-                        *action = Some(GroupAction::RemoveAddons(selected_addons.clone()));
+                        *action = Some(GroupAction::RemoveAddons(selected_addons));
                     }
                 } else if ui.button("Remove from group").clicked() {
                     *action = Some(GroupAction::RemoveAddons(vec![(
@@ -1472,6 +1521,73 @@ impl App {
             .map(|source| source.name.clone())
             .unwrap_or_default()
     }
+}
+
+/// Pre-groups a source's addons into sorted folder/addon nodes (as in Arma3Sync)
+/// so the tree does not allocate or clone addons on every frame.
+fn build_tree_nodes(
+    source: &str,
+    path: &str,
+    depth: usize,
+    addons: &[&DiscoveredAddon],
+) -> Vec<TreeNode> {
+    let mut entries = BTreeMap::<(String, bool), (String, Vec<&DiscoveredAddon>)>::new();
+    for &addon in addons {
+        let below = Path::new(&addon.subfolder).components().nth(depth);
+        let name = below.map_or_else(
+            || addon.folder.clone(),
+            |part| part.as_os_str().to_string_lossy().into_owned(),
+        );
+        entries
+            .entry((name.to_lowercase(), below.is_some()))
+            .or_insert_with(|| (name, Vec::new()))
+            .1
+            .push(addon);
+    }
+    let mut nodes = Vec::with_capacity(entries.len());
+    for ((_, is_folder), (name, addons)) in entries {
+        if !is_folder {
+            for addon in addons {
+                nodes.push(TreeNode::Addon(addon.into()));
+            }
+            continue;
+        }
+        let next_path = Path::new(path).join(&name).to_string_lossy().into_owned();
+        let key = folder_key(source, &next_path);
+        let note = kit::count(addons.len(), "addon");
+        let ids = addons.iter().map(|addon| addon.id.clone()).collect();
+        let children = build_tree_nodes(source, &next_path, depth + 1, &addons);
+        nodes.push(TreeNode::Folder {
+            key,
+            name,
+            note,
+            ids,
+            children,
+        });
+    }
+    nodes
+}
+
+/// Shows where a dragged group would land between the `edges` of the groups,
+/// and returns the move once it is dropped.
+fn group_drop(groups: &[AddonGroup], ui: &Ui, list: Rect, edges: &[f32]) -> Option<(usize, usize)> {
+    let dragged = egui::DragAndDrop::payload::<DraggedGroup>(ui.ctx())?;
+    let pointer = drag_scroll(ui, list)?;
+    let from = groups.iter().position(|item| item.id == dragged.0)?;
+    let distance = |gap: usize| (edges[gap] - pointer.y).abs();
+    let gap = (0..edges.len()).min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
+    let to = if gap > from { gap - 1 } else { gap };
+    if to == from {
+        return None;
+    }
+    let y = (edges[gap] - 2.0).max(list.top());
+    kit::fill(
+        ui,
+        rect(list.left(), y, list.width(), 2.0),
+        kit::colors().accent,
+    );
+    ui.input(|input| input.pointer.any_released())
+        .then_some((from, to))
 }
 
 /// Extra space on the left for every folder an addon is in.

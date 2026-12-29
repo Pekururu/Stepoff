@@ -1,13 +1,13 @@
 [package]
 name = "stepoff"
-version = "0.4.0"
+version = "0.4.1"
 description = "A native Arma 3 launcher and addon manager"
 authors = ["Stepoff contributors"]
 license = "GPL-3.0-only"
 edition = "2024"
 
 [dependencies]
-regex = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
@@ -28,17 +28,18 @@ egui_extras = { version = "0.32", features = ["svg"] }
 rfd = "0.15.4"
 aes = "0.8"
 percent-encoding = "2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
-
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = "0.32"
+eframe = { version = "0.32", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
+winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
 
 [target.'cfg(windows)'.dependencies]
-eframe = { version = "0.32", features = ["wgpu"] }
+eframe = { version = "0.32", default-features = false, features = ["accesskit", "wgpu"] }
+wgpu = { version = "25", default-features = false, features = ["dx12", "vulkan", "gles", "wgsl"] }
 
 [build-dependencies]
 winresource = "0.1"
@@ -48,3 +49,25 @@ egui_kittest = { version = "0.32", features = ["wgpu", "eframe"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+# Keep hashing and decompression at full speed while optimizing UI and glue for size.
+[profile.release.package.sha1]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.md4]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3

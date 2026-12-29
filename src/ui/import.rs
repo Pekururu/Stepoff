@@ -125,6 +125,7 @@ impl App {
         self.repositories.saved = super::load(repository_store::list(), &mut errors);
         self.extra_arguments = launcher::join_arguments(&self.options.settings.extra_arguments);
         self.modline = self.selection.modline(&self.groups);
+        self.invalidate_command_preview();
         for group in &self.groups {
             if self.selection.is_active(group) {
                 self.addons.open_groups.insert(group.id.clone());

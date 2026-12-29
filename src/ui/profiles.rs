@@ -63,6 +63,7 @@ impl App {
                 self.modline = selection.modline(&self.groups);
                 self.selection = selection;
                 self.profiles = profiles;
+                self.invalidate_command_preview();
                 self.report(Ok(format!("Using profile {}", target.name)));
             }
             Err(error) => {

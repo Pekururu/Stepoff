@@ -2,9 +2,20 @@ use regex::Regex;
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 const ARMA_APP_ID: &str = "107410";
+
+static COMPAT_ENTRY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""(\d+)"\s*\{([^{}]*)\}"#).expect("valid compatibility-tool regex")
+});
+static LIBRARY_PATH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""path"\s+"([^"]+)""#).expect("valid Steam path regex"));
+static INSTALL_DIR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""installdir"\s+"([^"]*)""#).expect("valid installdir regex"));
+static NAME_FIELD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""name"\s+"([^"]*)""#).expect("valid name regex"));
 
 #[derive(Clone, Debug)]
 pub struct ArmaInstallation {
@@ -94,8 +105,7 @@ fn compatibility_tool(contents: &str) -> Option<String> {
             }
             (depth == 0).then_some(open + index)
         })?;
-    let entry = Regex::new(r#""(\d+)"\s*\{([^{}]*)\}"#).expect("valid compatibility-tool regex");
-    let tools = entry
+    let tools = COMPAT_ENTRY_RE
         .captures_iter(&contents[open + 1..close])
         .filter_map(|capture| {
             let name = capture_value(&capture[2], "name").filter(|name| !name.is_empty())?;
@@ -165,13 +175,12 @@ fn steam_libraries() -> Vec<PathBuf> {
     }
 
     let mut libraries = roots.clone();
-    let path_pattern = Regex::new(r#""path"\s+"([^"]+)""#).expect("valid Steam path regex");
     for root in roots {
         let folders = root.join("steamapps").join("libraryfolders.vdf");
         let Ok(contents) = fs::read_to_string(folders) else {
             continue;
         };
-        for capture in path_pattern.captures_iter(&contents) {
+        for capture in LIBRARY_PATH_RE.captures_iter(&contents) {
             let path = normalize_path(PathBuf::from(capture[1].replace(r"\\", r"\")));
             push_unique(path, &mut libraries);
         }
@@ -195,10 +204,14 @@ fn normalize_windows_separators(path: &str) -> String {
 }
 
 fn capture_value(contents: &str, key: &str) -> Option<String> {
-    let pattern = Regex::new(&format!(r#""{}"\s+"([^"]*)""#, regex::escape(key))).ok()?;
-    pattern
-        .captures(contents)
-        .map(|capture| capture[1].to_owned())
+    let captures = match key {
+        "installdir" => INSTALL_DIR_RE.captures(contents),
+        "name" => NAME_FIELD_RE.captures(contents),
+        _ => Regex::new(&format!(r#""{}"\s+"([^"]*)""#, regex::escape(key)))
+            .ok()?
+            .captures(contents),
+    };
+    captures.map(|capture| capture[1].to_owned())
 }
 
 #[cfg(windows)]

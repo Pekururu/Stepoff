@@ -98,8 +98,7 @@ impl Font {
 pub fn install(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
 
-    let mut fonts = egui::FontDefinitions::default();
-    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    let mut fonts = egui::FontDefinitions::empty();
     for (name, family, bytes) in [
         (
             "inter",
@@ -130,9 +129,7 @@ pub fn install(ctx: &egui::Context) {
         fonts
             .font_data
             .insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
-        let mut stack = vec![name.to_owned()];
-        stack.extend(fallback.iter().cloned());
-        fonts.families.insert(family, stack);
+        fonts.families.insert(family, vec![name.to_owned()]);
     }
     ctx.set_fonts(fonts);
 
@@ -832,7 +829,8 @@ pub fn progress(ui: &Ui, rect: Rect, fraction: Option<f32>) {
         Some(fraction) => (0.0, fraction.clamp(0.0, 1.0)),
         None => {
             // Unknown duration: a travelling segment, not an invented percentage.
-            ui.ctx().request_repaint();
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
             let time = ui.input(|input| input.time) as f32;
             ((time * 0.6).fract() * 1.3 - 0.3, 0.3)
         }
