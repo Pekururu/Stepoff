@@ -1276,25 +1276,54 @@ impl App {
         #[cfg(windows)]
         label(ui, 820.0 + right, "Game Version");
 
-        let mut names = self
-            .profiles
-            .profiles
-            .iter()
-            .map(|profile| profile.name.clone())
-            .collect::<Vec<_>>();
-        names.push("Manage profiles…".into());
-        if let Some(index) = kit::select(
+        let profile_rect = rect(126.0, top + 11.0, 186.0, 34.0);
+        let profile_response = kit::dropdown(
             ui,
-            rect(126.0, top + 11.0, 186.0, 34.0),
+            profile_rect,
             "Launcher profile",
             self.profiles.active_name(),
             None,
-            &names,
-        ) {
-            match self.profiles.profiles.get(index) {
-                Some(profile) => self.switch_profile(&profile.id.clone()),
-                None => self.dialog = Some(dialogs::Dialog::Profiles),
-            }
+        );
+        enum PickedProfile {
+            Use(String),
+            Manage,
+        }
+        let mut picked_profile = None;
+        let active_profile_id = self.profiles.active.clone();
+        let profile_menu_width = (profile_rect.width() - 10.0).max(220.0);
+        egui::Popup::menu(&profile_response)
+            .align(egui::RectAlign::TOP_START)
+            .width(profile_menu_width)
+            .show(|ui| {
+                ui.set_min_width(profile_menu_width);
+                let mut draw_profiles = |ui: &mut Ui| {
+                    for profile in &self.profiles.profiles {
+                        let active = profile.id == active_profile_id;
+                        if ui.selectable_label(active, &profile.name).clicked() {
+                            picked_profile = Some(PickedProfile::Use(profile.id.clone()));
+                        }
+                    }
+                };
+                if self.profiles.profiles.len() > 14 {
+                    egui::ScrollArea::vertical()
+                        .min_scrolled_height(340.0)
+                        .max_height(340.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(profile_menu_width);
+                            draw_profiles(ui);
+                        });
+                } else {
+                    draw_profiles(ui);
+                }
+                ui.separator();
+                if ui.selectable_label(false, "Manage profiles…").clicked() {
+                    picked_profile = Some(PickedProfile::Manage);
+                }
+            });
+        match picked_profile {
+            Some(PickedProfile::Use(id)) => self.switch_profile(&id),
+            Some(PickedProfile::Manage) => self.dialog = Some(dialogs::Dialog::Profiles),
+            None => {}
         }
 
         let current_target = if let Some(server) = self.server() {
@@ -1336,9 +1365,11 @@ impl App {
         let selected_server = self.selection.selected_server_id.clone();
         let selected_mission = self.selection.selected_mission.clone();
         egui::Popup::menu(&response)
+            .align(egui::RectAlign::TOP_START)
             .width((target_rect.width() - 10.0).max(260.0))
             .show(|ui| {
                 egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
                     .max_height(360.0)
                     .show(ui, |ui| {
                         ui.set_min_width((target_rect.width() - 10.0).max(260.0));

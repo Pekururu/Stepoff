@@ -52,6 +52,7 @@ pub(super) struct ServerForm {
     address: String,
     port: String,
     password: String,
+    show_password: bool,
     error: Option<String>,
 }
 
@@ -63,6 +64,7 @@ impl ServerForm {
             address: server.address.clone(),
             port: server.port.to_string(),
             password: server.password.clone().unwrap_or_default(),
+            show_password: false,
             error: None,
         }
     }
@@ -233,15 +235,40 @@ impl App {
                 true,
             );
             field(ui, area, &mut y, "Port", &mut form.port, "2302", true);
-            field(
+            let (left, width) = (area.left() + 24.0, area.width() - 48.0);
+            kit::text(
                 ui,
-                area,
-                &mut y,
+                rect(left, y, width, 18.0),
+                "Password (saved unencrypted)",
+                Font::Medium.id(11.5),
+                kit::colors().secondary,
+                Align::Min,
+            );
+            let toggle_width = 64.0;
+            kit::password_input(
+                ui,
+                rect(left, y + 22.0, width - toggle_width - 8.0, 36.0),
                 "Password (saved unencrypted)",
                 &mut form.password,
                 "Optional",
-                true,
+                form.show_password,
             );
+            let toggle_label = if form.show_password { "Hide" } else { "Show" };
+            if kit::button(toggle_label)
+                .size(11.5)
+                .show(
+                    ui,
+                    rect(left + width - toggle_width, y + 22.0, toggle_width, 36.0),
+                )
+                .on_hover_text(if form.show_password {
+                    "Hide password"
+                } else {
+                    "Reveal password"
+                })
+                .clicked()
+            {
+                form.show_password = !form.show_password;
+            }
             answer = buttons(
                 ui,
                 area,

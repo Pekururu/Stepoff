@@ -135,6 +135,7 @@ pub fn install(ctx: &egui::Context) {
 
     let mut style = egui::Style::default();
     style.interaction.selectable_labels = false;
+    style.interaction.tooltip_delay = 0.25;
     style.spacing.button_padding = vec2(10.0, 6.0);
     style.spacing.menu_margin = egui::Margin::same(4);
     for (text, font) in [
@@ -765,18 +766,43 @@ pub fn select(
     egui::Popup::menu(&response)
         .width(rect.width() - 10.0)
         .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    ui.set_min_width(rect.width() - 10.0);
-                    for (index, option) in options.iter().enumerate() {
-                        if ui.selectable_label(option == value, option).clicked() {
-                            picked = Some(index);
-                        }
+            let menu_width = rect.width() - 10.0;
+            ui.set_min_width(menu_width);
+            let mut draw = |ui: &mut Ui| {
+                for (index, option) in options.iter().enumerate() {
+                    if ui.selectable_label(option == value, option).clicked() {
+                        picked = Some(index);
                     }
-                });
+                }
+            };
+            if options.len() > 12 {
+                egui::ScrollArea::vertical()
+                    .min_scrolled_height(320.0)
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(menu_width);
+                        draw(ui);
+                    });
+            } else {
+                draw(ui);
+            }
         });
     picked
+}
+
+/// Six-dot vertical drag grip (`⋮⋮`), centred inside `area`.
+pub fn drag_grip(ui: &Ui, area: Rect, hovered: bool) {
+    let color = if hovered {
+        colors().text
+    } else {
+        colors().muted
+    };
+    let center = area.center();
+    for dx in [-2.5_f32, 2.5_f32] {
+        for dy in [-4.5_f32, 0.0_f32, 4.5_f32] {
+            dot(ui, pos2(center.x + dx, center.y + dy), 2.4, color);
+        }
+    }
 }
 
 pub fn input(
@@ -787,11 +813,35 @@ pub fn input(
     hint: &str,
     mono: bool,
 ) -> Response {
+    text_input(ui, rect, label, value, hint, mono, false)
+}
+
+pub fn password_input(
+    ui: &mut Ui,
+    rect: Rect,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    visible: bool,
+) -> Response {
+    text_input(ui, rect, label, value, hint, true, !visible)
+}
+
+fn text_input(
+    ui: &mut Ui,
+    rect: Rect,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    mono: bool,
+    masked: bool,
+) -> Response {
     fill(ui, rect, colors().input);
     let font = if mono { Font::Mono } else { Font::Regular }.id(12.0);
     let response = ui.put(
         Rect::from_center_size(rect.center(), vec2(rect.width() - 24.0, 18.0)),
         egui::TextEdit::singleline(value)
+            .password(masked)
             .frame(false)
             .margin(Vec2::ZERO)
             .vertical_align(Align::Center)

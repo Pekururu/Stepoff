@@ -1,9 +1,10 @@
 //! Launcher profiles: switching, and the dialogs that manage them.
 
-use eframe::egui::{Align, Context, Key, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Align, Context, CursorIcon, Key, Rect, Sense, pos2, vec2};
 
 use super::{
     App,
+    addons::{drag_row, drag_scroll},
     dialogs::{Answer, Confirm, Dialog, buttons, field, title_row},
     kit::{self, Font, rect},
     launcher, new_id,
@@ -15,6 +16,9 @@ use crate::{
 };
 
 const DEFAULT_PLAYER: &str = "Default (Arma's last used)";
+
+#[derive(Clone, Copy)]
+struct ReorderProfile(usize);
 
 pub(super) struct ProfileForm {
     /// Existing profile to edit; `None` creates one from the current setup.
@@ -144,8 +148,9 @@ impl App {
     }
 
     pub(super) fn profiles_dialog(&mut self, ctx: &Context) -> Option<Dialog> {
-        let profiles = self.current_profiles();
+        let mut profiles = self.current_profiles();
         let (mut switch, mut next, mut close) = (None, None, false);
+        let mut reorder: Option<(usize, usize)> = None;
         let height = kit::dialog_height(140.0, 54.0 * profiles.profiles.len() as f32, 440.0);
         let closed = kit::modal(ctx, "profiles", vec2(600.0, height), |ui, area| {
             let y = title_row(ui, area, "Launcher profiles");
@@ -161,14 +166,59 @@ impl App {
                 pos2(area.left(), y + 16.0),
                 pos2(area.right(), area.bottom() - 60.0),
             );
+            let dragged = egui::DragAndDrop::payload::<ReorderProfile>(ui.ctx()).map(|item| item.0);
+            let can_reorder = profiles.profiles.len() > 1;
+            let mut drop_slot: Option<(usize, f32)> = None;
             kit::scroll(ui, list, "profile-list", |ui| {
-                for profile in &profiles.profiles {
+                let pointer = dragged.and_then(|_| drag_scroll(ui, list));
+                for (index, profile) in profiles.profiles.iter().enumerate() {
                     let active = profile.id == profiles.active;
                     let (row, _) = kit::row(ui, 54.0, Sense::hover());
-                    kit::row_background(ui, row, active, active, false);
+                    kit::row_background(ui, row, active, active, dragged == Some(index));
+
+                    if can_reorder {
+                        let grip_area = rect(row.left() + 8.0, row.top(), 24.0, row.height());
+                        let handle = ui
+                            .interact(
+                                grip_area,
+                                ui.id().with(("profile-drag", &profile.id)),
+                                Sense::drag(),
+                            )
+                            .on_hover_cursor(CursorIcon::Grab)
+                            .on_hover_text("Drag to reorder");
+                        handle.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                format!("Reorder {}", profile.name),
+                            )
+                        });
+                        kit::drag_grip(ui, grip_area, handle.hovered() || dragged == Some(index));
+                        drag_row(ui, &handle, &profile.name, ReorderProfile(index));
+                    }
+
+                    if let Some(pointer) = pointer {
+                        if pointer.y >= row.top() && pointer.y <= row.bottom() {
+                            if pointer.y < row.center().y {
+                                drop_slot = Some((index, row.top()));
+                            } else {
+                                drop_slot = Some((index + 1, row.bottom()));
+                            }
+                        } else if index == 0 && pointer.y < row.top() {
+                            drop_slot = Some((0, row.top()));
+                        } else if index + 1 == profiles.profiles.len() && pointer.y > row.bottom() {
+                            drop_slot = Some((profiles.profiles.len(), row.bottom()));
+                        }
+                    }
+
+                    let text_left = if can_reorder {
+                        row.left() + 36.0
+                    } else {
+                        row.left() + 24.0
+                    };
                     let line = |y: f32| {
                         Rect::from_min_max(
-                            pos2(row.left() + 24.0, row.top() + y),
+                            pos2(text_left, row.top() + y),
                             pos2(row.right() - 200.0, row.top() + y + 18.0),
                         )
                     };
@@ -223,6 +273,13 @@ impl App {
                         next = Some(Dialog::Confirm(Confirm::Profile(profile.id.clone())));
                     }
                 }
+                if let (Some(from), Some((to, line_y))) = (dragged, drop_slot) {
+                    let bar = rect(list.left() + 12.0, line_y - 1.0, list.width() - 24.0, 2.0);
+                    kit::fill(ui, bar, kit::colors().accent);
+                    if ui.input(|input| input.pointer.any_released()) {
+                        reorder = Some((from, to));
+                    }
+                }
             });
             let y = area.bottom() - 50.0;
             if kit::button("New Profile")
@@ -242,6 +299,16 @@ impl App {
                 .show(ui, rect(area.right() - 124.0, y, 100.0, 34.0))
                 .clicked();
         });
+        if let Some((from, to)) = reorder
+            && from < profiles.profiles.len()
+        {
+            let target = if to > from { to - 1 } else { to };
+            if target != from && target < profiles.profiles.len() {
+                let moved = profiles.profiles.remove(from);
+                profiles.profiles.insert(target, moved);
+                self.save_profiles(profiles);
+            }
+        }
         if let Some(id) = switch {
             self.switch_profile(&id);
             return None;

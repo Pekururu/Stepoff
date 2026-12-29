@@ -12,6 +12,8 @@ use crate::launcher_options::{LauncherSettings, split_arguments};
 type Flag = (
     &'static str,
     &'static str,
+    &'static str,
+    Option<&'static str>,
     fn(&LauncherSettings) -> bool,
     fn(&mut LauncherSettings) -> &mut bool,
 );
@@ -20,74 +22,114 @@ const FLAGS: [Flag; 14] = [
     (
         "Fullscreen",
         "Arma3.cfg",
+        "Runs Arma 3 in exclusive fullscreen by setting displayMode=0 in Arma3.cfg before launch.",
+        None,
         |s| s.fullscreen,
         |s| &mut s.fullscreen,
     ),
     (
         "Borderless Window",
         "Arma3.cfg",
+        "Runs Arma 3 in a fullscreen borderless window (displayMode=2) for fast Alt-Tab switching.",
+        None,
         |s| s.borderless,
         |s| &mut s.borderless,
     ),
     (
         "Windowed Mode",
         "-window",
+        "Starts Arma 3 in a standard resizable desktop window.",
+        None,
         |s| s.windowed,
         |s| &mut s.windowed,
     ),
     (
         "No Splash Screen",
         "-noSplash",
+        "Skips the startup publisher logos and splash screens for faster loading.",
+        None,
         |s| s.no_splash,
         |s| &mut s.no_splash,
     ),
     (
         "Skip Intro",
         "-skipIntro",
+        "Disables the animated background scenes in the main menu.",
+        None,
         |s| s.skip_intro,
         |s| &mut s.skip_intro,
     ),
     (
         "Default World Empty",
         "-world=empty",
+        "Loads an empty map on the main menu instead of a full terrain to cut startup time and RAM use.",
+        None,
         |s| s.world_empty,
         |s| &mut s.world_empty,
     ),
     (
         "Enable Hyper-Threading",
         "-enableHT",
+        "Allows Arma 3 to use logical hyper-threaded CPU cores alongside physical cores.",
+        None,
         |s| s.enable_ht,
         |s| &mut s.enable_ht,
     ),
     (
         "Use Huge Pages",
         "-hugePages",
+        "Requests large memory pages from the OS for the memory allocator to reduce memory overhead.",
+        None,
         |s| s.huge_pages,
         |s| &mut s.huge_pages,
     ),
     (
         "Show Script Errors",
         "-showScriptErrors",
+        "Shows SQF script error popups on screen; helpful for mission editing and mod debugging.",
+        None,
         |s| s.show_script_errors,
         |s| &mut s.show_script_errors,
     ),
-    ("No Pause", "-noPause", |s| s.no_pause, |s| &mut s.no_pause),
+    (
+        "No Pause",
+        "-noPause",
+        "Keeps Arma 3 running when the game window loses focus instead of pausing.",
+        None,
+        |s| s.no_pause,
+        |s| &mut s.no_pause,
+    ),
     (
         "File Patching",
         "-filePatching",
+        "Allows Arma 3 to load unpacked scripts and configs directly from disk for mod development.",
+        Some("Caution: most multiplayer servers reject clients with -filePatching enabled."),
         |s| s.file_patching,
         |s| &mut s.file_patching,
     ),
-    ("No Logs", "-noLogs", |s| s.no_logs, |s| &mut s.no_logs),
+    (
+        "No Logs",
+        "-noLogs",
+        "Stops Arma 3 from writing the diagnostic RPT log file during play.",
+        Some("Caution: hides crash and script diagnostics needed when troubleshooting issues."),
+        |s| s.no_logs,
+        |s| &mut s.no_logs,
+    ),
     (
         "Check Signatures",
         "-checkSignatures",
+        "Verifies all loaded addon PBO signatures locally during startup.",
+        Some("Caution: slows startup and may flag or block unsigned local mods."),
         |s| s.check_signatures,
         |s| &mut s.check_signatures,
     ),
     (
         "Headless Client",
         "-client",
+        "Starts Arma 3 as a headless AI client without rendering graphics or audio.",
+        Some(
+            "Caution: not for normal gameplay — use only when running a dedicated headless client.",
+        ),
         |s| s.headless_client,
         |s| &mut s.headless_client,
     ),
@@ -172,7 +214,9 @@ impl App {
 
     fn flags(&mut self, ui: &mut Ui, flags: &[Flag], pane: Rect, top: f32, height: f32) {
         let column = (pane.width() - 32.0) / 2.0;
-        for (index, (label, argument, read, write)) in flags.iter().enumerate() {
+        for (index, (label, argument, description, warning, read, write)) in
+            flags.iter().enumerate()
+        {
             let row = rect(
                 pane.left() + 32.0 + (index % 2) as f32 * column,
                 top + (index / 2) as f32 * height,
@@ -180,20 +224,14 @@ impl App {
                 38.0,
             );
             let value = read(&self.options.settings);
-            if kit::checkbox(
+            let toggled = kit::checkbox(
                 ui,
                 kit::inset(row, 0.0, 14.0, 14.0),
                 label,
                 label,
                 value,
                 true,
-            ) {
-                let mut settings = self.options.settings.clone();
-                *write(&mut settings) = !value;
-                settings.keep_one_display_mode(&self.options.settings);
-                self.save_settings(settings);
-                continue;
-            }
+            );
             kit::text(
                 ui,
                 Rect::from_min_max(pos2(row.left() + 22.0, row.top()), row.max),
@@ -214,6 +252,18 @@ impl App {
                 kit::colors().muted,
                 Align::Max,
             );
+            ui.interact(
+                row,
+                ui.id().with(("flag-tip", *label)),
+                egui::Sense::hover(),
+            )
+            .on_hover_ui(|ui| parameter_tooltip(ui, description, *warning));
+            if toggled {
+                let mut settings = self.options.settings.clone();
+                *write(&mut settings) = !value;
+                settings.keep_one_display_mode(&self.options.settings);
+                self.save_settings(settings);
+            }
         }
     }
 
@@ -240,6 +290,8 @@ impl App {
             field(0.0),
             "CPU Count (-cpuCount)",
             &format!("Auto ({threads} logical threads)"),
+            "Limits how many CPU cores Arma 3 uses. Leave on Auto for most systems.",
+            None,
             &self.options.settings.cpu_count,
             &cpu,
             |value| value.to_string(),
@@ -253,6 +305,8 @@ impl App {
             field(1.0),
             "Extra Threads (-exThreads)",
             "Auto",
+            "Controls which background tasks (file I/O, textures, geometry) run on dedicated worker threads.",
+            None,
             &self.options.settings.ex_threads,
             &[0, 1, 3, 5, 7],
             |value| {
@@ -277,6 +331,10 @@ impl App {
             field(2.0),
             "Max System Memory (-maxMem)",
             "Auto",
+            "Sets an explicit cap (in MB) on system RAM Arma 3 may allocate.",
+            Some(
+                "Caution: leave on Auto unless troubleshooting; too-low limits can cause crashes.",
+            ),
             &self.options.settings.max_memory,
             &[2048, 4096, 8192, 12288, 16384, 24576, 32768],
             |value| format!("{value} MB"),
@@ -290,6 +348,8 @@ impl App {
             field(3.0),
             "Max Video Memory (-maxVRAM)",
             "Auto",
+            "Overrides the amount of GPU VRAM (in MB) Arma 3 assumes is available.",
+            Some("Caution: leave on Auto unless your GPU memory is misdetected."),
             &self.options.settings.max_vram,
             &[2048, 4096, 6144, 8192, 12288, 16384, 24576],
             |value| format!("{value} MB"),
@@ -303,6 +363,10 @@ impl App {
             field(4.0),
             "Memory Allocator (-malloc)",
             "Game default",
+            "Selects an alternative memory allocator DLL from Arma 3's Dll folder.",
+            Some(
+                "Caution: non-default allocators can affect stability; keep Game default if unsure.",
+            ),
             &self.options.settings.malloc,
             &self.allocators,
             |value| value.clone(),
@@ -312,11 +376,20 @@ impl App {
                 .malloc = picked;
         }
 
-        field_label(
-            ui,
-            rect(left, top + 408.0, 300.0, 18.0),
-            "Additional Parameters",
-        );
+        let extra_label = rect(left, top + 408.0, 300.0, 18.0);
+        field_label(ui, extra_label, "Additional Parameters");
+        ui.interact(
+            extra_label,
+            ui.id().with("extra-params-tip"),
+            egui::Sense::hover(),
+        )
+        .on_hover_ui(|ui| {
+            parameter_tooltip(
+                ui,
+                "Extra command-line arguments appended when launching Arma 3 (quote paths containing spaces).",
+                Some("Caution: -mod= and BattlEye flags are managed by Stepoff and cannot be overridden here."),
+            );
+        });
         let response = kit::input(
             ui,
             rect(left, top + 432.0, width, 36.0),
@@ -389,24 +462,51 @@ fn field_label(ui: &Ui, area: Rect, value: &str) {
     );
 }
 
+fn parameter_tooltip(ui: &mut Ui, description: &str, warning: Option<&str>) {
+    ui.set_max_width(300.0);
+    ui.label(
+        egui::RichText::new(description)
+            .font(Font::Regular.id(11.5))
+            .color(kit::colors().text),
+    );
+    if let Some(caution) = warning {
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(format!("⚠ {caution}"))
+                .font(Font::Medium.id(11.0))
+                .color(kit::colors().danger),
+        );
+    }
+}
+
 /// Dropdown for an optional setting; the first entry clears it.
 /// Returns `Some(new_value)` only when the user picks a different value.
+#[allow(clippy::too_many_arguments)]
 fn choice<T: Clone + PartialEq>(
     ui: &Ui,
     (label_area, area): (Rect, Rect),
     label: &str,
     automatic: &str,
+    description: &str,
+    warning: Option<&str>,
     value: &Option<T>,
     values: &[T],
     show: impl Fn(&T) -> String,
 ) -> Option<Option<T>> {
     field_label(ui, label_area, label);
+    let hover_area = label_area.union(area);
     let mut options = vec![automatic.to_owned()];
     options.extend(values.iter().map(&show));
     let current = value.as_ref().map_or_else(|| automatic.to_owned(), show);
-    let index = kit::select(ui, area, label, &current, None, &options)?;
-    let picked = index.checked_sub(1).map(|index| values[index].clone());
-    (picked != *value).then_some(picked)
+    let picked = kit::select(ui, area, label, &current, None, &options)
+        .map(|index| index.checked_sub(1).map(|index| values[index].clone()));
+    ui.interact(
+        hover_area,
+        ui.id().with(("choice-tip", label)),
+        egui::Sense::hover(),
+    )
+    .on_hover_ui(|ui| parameter_tooltip(ui, description, warning));
+    picked.filter(|choice| choice != value)
 }
 
 /// Inverse of [`launcher_options::split_arguments`], for showing saved arguments again.
