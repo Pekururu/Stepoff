@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>phoneticsnickname</title>
+  <path d="M9.5 4a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7z M2.5 21v-4l2.5-2h9l2.5 2v4" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M16.5 8a4.5 4.5 0 0 1 0 6 M19.5 5.5a8 8 0 0 1 0 11" fill="none" stroke="#e6e9e8" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>

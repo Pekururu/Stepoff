@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>3d_sound_user</title>
+  <circle cx="12" cy="12" r="8.5" fill="none" stroke="#6d7172" stroke-width="1.75"/>
+  <circle cx="12" cy="12" r="3.5" fill="none" stroke="#e6e9e8" stroke-width="2"/>
+  <path d="M12 2v3 M12 19v3 M2 12h3 M19 12h3" fill="none" stroke="#e6e9e8" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>

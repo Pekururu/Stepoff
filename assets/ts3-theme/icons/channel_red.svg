@@ -1,12 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="32" viewBox="0 0 32 32">
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
   <title>channel_red</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M6 6.5 L26 6.5 C27.381 6.5 28.5 7.619 28.5 9 L28.5 23 C28.5 24.381 27.381 25.5 26 25.5 L6 25.5 C4.619 25.5 3.5 24.381 3.5 23 L3.5 9 C3.5 7.619 4.619 6.5 6 6.5 Z" fill="#212425" stroke="#8a8d8d" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M6.7 8.5 L7.5 8.5 C8.163 8.5 8.7 9.037 8.7 9.7 L8.7 22.3 C8.7 22.963 8.163 23.5 7.5 23.5 L6.7 23.5 C6.037 23.5 5.5 22.963 5.5 22.3 L5.5 9.7 C5.5 9.037 6.037 8.5 6.7 8.5 Z" fill="#d66b65"/>
-    <line x1="12" y1="13" x2="21.5" y2="13" fill="none" stroke="#8a8d8d" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <line x1="12" y1="18.5" x2="18.5" y2="18.5" fill="none" stroke="#6d7172" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-    <line x1="21" y1="13.5" x2="25.5" y2="18" fill="none" stroke="#d66b65" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <line x1="25.5" y1="13.5" x2="21" y2="18" fill="none" stroke="#d66b65" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+  <rect x="3" y="5" width="18" height="14" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linejoin="miter"/>
+  <rect x="4" y="6" width="2.5" height="12" fill="#d66b65"/>
+  <path d="M9.5 10h6.5" fill="none" stroke="#e6e9e8" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M9.5 14h4" fill="none" stroke="#6d7172" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M15 10.5l3 3 M18 10.5l-3 3" fill="none" stroke="#d66b65" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
 </svg>

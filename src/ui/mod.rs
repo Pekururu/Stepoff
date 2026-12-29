@@ -34,10 +34,10 @@ use crate::{
     look::Look,
     missions::{self, LocalMission},
     model::{LaunchAddonInput, LaunchAddonKind, LauncherEnvironment, LauncherOptionsView},
-    server_query::ServerStatus,
+    server_query::{self, CompatibilityReport, ServerStatus},
     sources::{self, AddonSource, DiscoveredAddon},
     steam::ArmaInstallation,
-    updates::{self, Update},
+    updates::{self, PreparedUpdate, Update},
 };
 use kit::{Font, rect};
 
@@ -140,14 +140,16 @@ enum Event {
     MeasuredBatch(u64, Vec<(String, Measure)>),
     MeasureDone(u64),
     Launching(game_launch::LaunchStep),
+    LaunchChecked(CompatibilityReport),
     Launched(Result<(), String>),
     Update(Update),
-    /// The installer of the update, ready to run.
-    Updated(Result<PathBuf, String>),
+    /// The staged update, ready to apply and launch.
+    Updated(Result<PreparedUpdate, String>),
     Folder(FolderTarget, Option<PathBuf>),
     Repository(repositories::Event),
     Preset(presets::Event),
     Server(String, Result<ServerStatus, String>),
+    ServerCompatibility(String, CompatibilityReport),
     ExternalApps(external_apps::Event),
     ExternalAppsRunning(bool),
     Notice(Result<String, String>),
@@ -239,7 +241,7 @@ impl App {
         let settings = load(launcher_options::load(), &mut errors);
         let saved_repositories = load(crate::repository_store::list(), &mut errors);
         let look = load(crate::look::load(), &mut errors);
-        kit::apply(ctx, &look.colors());
+        kit::apply_look(ctx, &look);
         let (sender, receiver) = mpsc::channel();
         let config_error = (!errors.is_empty()).then(|| errors.join(" · "));
         let check_on_start = settings.check_repositories_on_start;
@@ -375,6 +377,7 @@ impl App {
             Ok(groups) => {
                 self.groups = groups;
                 self.modline = self.selection.modline(&self.groups);
+                self.online.clear_compatibility();
                 self.invalidate_command_preview();
             }
             Err(error) => self.report(Err(error)),
@@ -389,6 +392,7 @@ impl App {
             Ok(selection) => {
                 self.selection = selection;
                 self.modline = self.selection.modline(&self.groups);
+                self.online.clear_compatibility();
                 self.invalidate_command_preview();
             }
             Err(error) => self.report(Err(error)),
@@ -616,6 +620,7 @@ impl App {
                             self.missions = scan.missions;
                             self.catalog_version += 1;
                             self.relink_addons();
+                            self.invalidate_command_preview();
                         }
                         Err(error) => self.report(Err(error)),
                     }
@@ -645,6 +650,20 @@ impl App {
                         launch.step = step;
                     }
                 }
+                Event::LaunchChecked(report) => {
+                    if let Some(server) = self.server() {
+                        self.online
+                            .set_compatibility(server.id.clone(), report.clone());
+                    }
+                    if report.has_issues() {
+                        if let Some(launch) = &mut self.launch {
+                            launch.checking_server = false;
+                            launch.warning = Some(report);
+                        }
+                    } else if self.launch.is_some() {
+                        self.launch_game(false);
+                    }
+                }
                 Event::Launched(result) => {
                     let started = result.is_ok();
                     if let Some(launch) = &mut self.launch {
@@ -661,7 +680,7 @@ impl App {
                 Event::Update(update) => self.update = Some(update),
                 Event::Updated(result) => {
                     self.updating = false;
-                    if let Err(error) = result.and_then(|setup| self.run_setup(&setup)) {
+                    if let Err(error) = result.and_then(|mut setup| self.run_setup(&mut setup)) {
                         self.report(Err(format!("Stepoff was not updated: {error}")));
                     }
                 }
@@ -683,6 +702,16 @@ impl App {
                 Event::Repository(event) => self.repository_event(event),
                 Event::Preset(event) => self.preset_event(event),
                 Event::Server(server, result) => self.online.set_status(server, result),
+                Event::ServerCompatibility(server_id, report) => {
+                    let message = report.summary();
+                    let has_issues = report.has_issues();
+                    self.online.set_compatibility(server_id, report);
+                    self.report(if has_issues {
+                        Err(message)
+                    } else {
+                        Ok(message)
+                    });
+                }
                 Event::ExternalApps(event) => {
                     self.external_apps_event(event);
                     self.invalidate_command_preview();
@@ -705,7 +734,7 @@ impl App {
     }
 
     fn start_update(&mut self, update: Update) {
-        if !cfg!(windows) {
+        if !update.can_install_in_app() {
             let page = egui::OpenUrl::new_tab(update.page);
             self.worker.context.open_url(page);
             return;
@@ -725,15 +754,13 @@ impl App {
         });
     }
 
-    /// Opens the installer and makes way for it.
-    fn run_setup(&self, setup: &Path) -> Result<(), String> {
+    /// Applies the staged update, starts the installer or updated binary, and closes this window.
+    fn run_setup(&self, setup: &mut PreparedUpdate) -> Result<(), String> {
         // Something may have started during the download.
         if let Some(blocker) = self.update_blocker() {
             return Err(blocker.to_lowercase());
         }
-        std::process::Command::new(setup)
-            .spawn()
-            .map_err(|error| error.to_string())?;
+        setup.launch()?;
         self.worker
             .context
             .send_viewport_cmd(ViewportCommand::Close);
@@ -915,13 +942,97 @@ impl App {
             .unwrap_or_else(|error| error)
     }
 
+    fn active_dlc_app_ids(&self) -> Vec<u32> {
+        self.modline
+            .iter()
+            .filter_map(|id| self.dlc(id).map(|dlc| dlc.app_id))
+            .collect()
+    }
+
+    pub(super) fn check_server_compatibility(&mut self, server: &SavedServer) {
+        self.online.start_compatibility(server.id.clone());
+        let server_id = server.id.clone();
+        let address = server.address.clone();
+        let port = server.port;
+        let active_addons: Vec<DiscoveredAddon> = self
+            .modline
+            .iter()
+            .filter_map(|id| self.addon(id).cloned())
+            .collect();
+        let active_dlcs = self.active_dlc_app_ids();
+        let pending_repos = self.repositories.pending_update_names();
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            let refs: Vec<&DiscoveredAddon> = active_addons.iter().collect();
+            let queried = server_query::query_rules(&address, port);
+            let report = server_query::compare_mods(
+                queried.as_ref().map_err(String::as_str),
+                &refs,
+                &active_dlcs,
+                pending_repos,
+            );
+            worker.send(Event::ServerCompatibility(server_id, report));
+        });
+    }
+
     fn start_game(&mut self) {
-        if self.launch.as_ref().is_some_and(|launch| launch.running()) {
+        // Record non-empty Additional Parameters into recent history on launch (#24).
+        let joined_extra = launcher::join_arguments(&self.options.settings.extra_arguments);
+        if !joined_extra.trim().is_empty()
+            && self
+                .options
+                .settings
+                .recent_extra_arguments
+                .first()
+                .map(String::as_str)
+                != Some(joined_extra.trim())
+        {
+            let mut settings = self.options.settings.clone();
+            settings.record_extra_arguments(&joined_extra);
+            self.save_settings(settings);
+        }
+        self.launch_game(true);
+    }
+
+    pub(super) fn launch_game(&mut self, check_server: bool) {
+        if check_server
+            && self
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.running() || launch.warning.is_some())
+        {
             return;
         }
-        self.launch = Some(dialogs::Launch::new());
+        let selected_server = self.server().cloned();
+        if check_server && let Some(server) = selected_server {
+            self.launch = Some(dialogs::Launch::new(true));
+            let address = server.address;
+            let port = server.port;
+            let active_addons: Vec<DiscoveredAddon> = self
+                .modline
+                .iter()
+                .filter_map(|id| self.addon(id).cloned())
+                .collect();
+            let active_dlcs = self.active_dlc_app_ids();
+            let pending_repos = self.repositories.pending_update_names();
+            let worker = self.worker.clone();
+            std::thread::spawn(move || {
+                let refs: Vec<&DiscoveredAddon> = active_addons.iter().collect();
+                let queried = server_query::query_rules(&address, port);
+                let report = server_query::compare_mods(
+                    queried.as_ref().map_err(String::as_str),
+                    &refs,
+                    &active_dlcs,
+                    pending_repos,
+                );
+                worker.send(Event::LaunchChecked(report));
+            });
+            return;
+        }
+
+        self.launch = Some(dialogs::Launch::new(false));
         let addons = self.launch_inputs();
-        let server = self.server().map(|server| server.id.clone());
+        let server = selected_server.map(|server| server.id);
         let mission = server
             .is_none()
             .then(|| self.selection.selected_mission.clone())
@@ -1270,30 +1381,64 @@ impl App {
                 Align::Min,
             );
         };
+        let has_server_target = self.server().is_some();
         label(ui, 20.0, "Launcher Profile");
         label(ui, 332.0, "Launch Target");
         #[cfg(windows)]
-        label(ui, 820.0 + right, "Game Version");
-
-        let mut names = self
-            .profiles
-            .profiles
-            .iter()
-            .map(|profile| profile.name.clone())
-            .collect::<Vec<_>>();
-        names.push("Manage profiles…".into());
-        if let Some(index) = kit::select(
+        label(
             ui,
-            rect(126.0, top + 11.0, 186.0, 34.0),
+            (if has_server_target { 778.0 } else { 820.0 }) + right,
+            "Game Version",
+        );
+
+        let profile_rect = rect(126.0, top + 11.0, 186.0, 34.0);
+        let profile_response = kit::dropdown(
+            ui,
+            profile_rect,
             "Launcher profile",
             self.profiles.active_name(),
             None,
-            &names,
-        ) {
-            match self.profiles.profiles.get(index) {
-                Some(profile) => self.switch_profile(&profile.id.clone()),
-                None => self.dialog = Some(dialogs::Dialog::Profiles),
-            }
+        );
+        enum PickedProfile {
+            Use(String),
+            Manage,
+        }
+        let mut picked_profile = None;
+        let active_profile_id = self.profiles.active.clone();
+        let profile_menu_width = (profile_rect.width() - 10.0).max(220.0);
+        egui::Popup::menu(&profile_response)
+            .align(egui::RectAlign::TOP_START)
+            .width(profile_menu_width)
+            .show(|ui| {
+                ui.set_min_width(profile_menu_width);
+                let mut draw_profiles = |ui: &mut Ui| {
+                    for profile in &self.profiles.profiles {
+                        let active = profile.id == active_profile_id;
+                        if ui.selectable_label(active, &profile.name).clicked() {
+                            picked_profile = Some(PickedProfile::Use(profile.id.clone()));
+                        }
+                    }
+                };
+                if self.profiles.profiles.len() > 14 {
+                    egui::ScrollArea::vertical()
+                        .min_scrolled_height(340.0)
+                        .max_height(340.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(profile_menu_width);
+                            draw_profiles(ui);
+                        });
+                } else {
+                    draw_profiles(ui);
+                }
+                ui.separator();
+                if ui.selectable_label(false, "Manage profiles…").clicked() {
+                    picked_profile = Some(PickedProfile::Manage);
+                }
+            });
+        match picked_profile {
+            Some(PickedProfile::Use(id)) => self.switch_profile(&id),
+            Some(PickedProfile::Manage) => self.dialog = Some(dialogs::Dialog::Profiles),
+            None => {}
         }
 
         let current_target = if let Some(server) = self.server() {
@@ -1313,9 +1458,9 @@ impl App {
             kit::colors().muted
         };
         #[cfg(windows)]
-        let target_width = 374.0 + right;
+        let target_width = 374.0 + right - if has_server_target { 42.0 } else { 0.0 };
         #[cfg(not(windows))]
-        let target_width = 668.0 + right;
+        let target_width = 668.0 + right - if has_server_target { 42.0 } else { 0.0 };
         let target_rect = rect(426.0, top + 11.0, target_width, 34.0);
         let response = kit::dropdown(
             ui,
@@ -1335,9 +1480,11 @@ impl App {
         let selected_server = self.selection.selected_server_id.clone();
         let selected_mission = self.selection.selected_mission.clone();
         egui::Popup::menu(&response)
+            .align(egui::RectAlign::TOP_START)
             .width((target_rect.width() - 10.0).max(260.0))
             .show(|ui| {
                 egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
                     .max_height(360.0)
                     .show(ui, |ui| {
                         ui.set_min_width((target_rect.width() - 10.0).max(260.0));
@@ -1394,9 +1541,10 @@ impl App {
         {
             let versions = vec!["Arma 3  (x64)".to_owned(), "Arma 3  (BattlEye)".to_owned()];
             let current = usize::from(self.options.settings.battleye);
+            let version_x = (if has_server_target { 868.0 } else { 910.0 }) + right;
             if let Some(index) = kit::select(
                 ui,
-                rect(910.0 + right, top + 11.0, 184.0, 34.0),
+                rect(version_x, top + 11.0, 184.0, 34.0),
                 "Game version",
                 &versions[current],
                 None,
@@ -1405,6 +1553,44 @@ impl App {
                 let mut settings = self.options.settings.clone();
                 settings.battleye = index == 1;
                 self.save_settings(settings);
+            }
+        }
+        if let Some(active_server) = self.server().cloned() {
+            let check_rect = rect(1068.0 + right, top + 11.0, 34.0, 34.0);
+            let state = self.online.compatibility(&active_server.id).cloned();
+            let checking = matches!(state, Some(None));
+            let button = kit::icon_button("modsets-check", "Check server mods")
+                .enabled(!checking)
+                .show(ui, check_rect);
+            let tooltip = match &state {
+                Some(None) => "Checking server mod compatibility…".to_owned(),
+                Some(Some(report)) => {
+                    let details = report.details_text();
+                    if details.is_empty() {
+                        report.summary()
+                    } else {
+                        format!("{}\n\n{details}", report.summary())
+                    }
+                }
+                None => "Check active load order against this server's required mods".to_owned(),
+            };
+            if let Some(Some(report)) = &state {
+                let dot_color = if report.has_issues() {
+                    kit::colors().danger
+                } else if report.query_error.is_some() {
+                    kit::colors().muted
+                } else {
+                    kit::colors().accent
+                };
+                kit::dot(
+                    ui,
+                    pos2(check_rect.right() - 6.0, check_rect.top() + 6.0),
+                    6.0,
+                    dot_color,
+                );
+            }
+            if button.on_hover_text(tooltip).clicked() {
+                self.check_server_compatibility(&active_server);
             }
         }
         let ready = self.blocker.is_none() && !self.scanning;
@@ -1446,6 +1632,7 @@ impl App {
             } else {
                 format!("Update to {}", update.version)
             };
+            let can_install = update.can_install_in_app();
             let blocker = self.update_blocker();
             let button = kit::button(&label)
                 .primary()
@@ -1457,6 +1644,8 @@ impl App {
             }
             if let Some(blocker) = blocker {
                 button.on_hover_text(blocker);
+            } else if !can_install {
+                button.on_hover_text("Opens the GitHub release page (install folder is read-only)");
             }
         }
         if let Some(notice) = &self.notice {

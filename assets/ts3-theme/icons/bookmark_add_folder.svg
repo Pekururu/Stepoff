@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>bookmark_add_folder</title>
+  <path d="M2 20V4h6l2 2.5h12V20H2z" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <rect x="13.5" y="12.5" width="9" height="9" fill="#141718"/>
+  <path d="M18 14v6 M15 17h6" fill="none" stroke="#e6e9e8" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>

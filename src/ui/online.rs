@@ -2,31 +2,52 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{Align, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
+use eframe::egui::{self, Align, CursorIcon, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
 
 use super::{
     App,
-    addons::empty,
+    addons::{drag_row, drag_scroll, empty},
     dialogs::{Confirm, Dialog, ServerForm},
     kit::{self, Font, rect},
     new_id,
 };
 use crate::{
     launcher_options::{self, SavedServer},
-    server_query::{self, ServerStatus},
+    server_query::{self, CompatibilityReport, ServerStatus},
 };
+
+#[derive(Clone, Copy)]
+struct ReorderServer(usize);
 
 #[derive(Default)]
 pub(super) struct State {
     selected: Option<String>,
     /// By `address:port`; `None` while the answer is on its way.
     statuses: HashMap<String, Option<Result<ServerStatus, String>>>,
+    /// By server ID; `None` while a mod compatibility check is in flight.
+    checks: HashMap<String, Option<CompatibilityReport>>,
     asked_repositories: bool,
 }
 
 impl State {
     pub fn set_status(&mut self, server: String, result: Result<ServerStatus, String>) {
         self.statuses.insert(server, Some(result));
+    }
+
+    pub fn set_compatibility(&mut self, server_id: String, report: CompatibilityReport) {
+        self.checks.insert(server_id, Some(report));
+    }
+
+    pub fn compatibility(&self, server_id: &str) -> Option<&Option<CompatibilityReport>> {
+        self.checks.get(server_id)
+    }
+
+    pub fn start_compatibility(&mut self, server_id: String) {
+        self.checks.insert(server_id, None);
+    }
+
+    pub fn clear_compatibility(&mut self) {
+        self.checks.clear();
     }
 }
 
@@ -219,38 +240,97 @@ impl App {
             kit::colors().text,
             Align::Min,
         );
+        let compat_state = self.online.compatibility(&server.id).cloned();
+        let checking_compat = matches!(compat_state, Some(None));
+        let (sub_text, sub_color, sub_tip) = match compat_state {
+            Some(None) => (
+                format!("Address: {address}  ·  Checking server mod compatibility…"),
+                kit::colors().accent,
+                None,
+            ),
+            Some(Some(report)) => {
+                let color = if report.has_issues() {
+                    kit::colors().danger
+                } else if report.query_error.is_some() {
+                    kit::colors().muted
+                } else {
+                    kit::colors().accent
+                };
+                let tip = report.details_text();
+                (
+                    format!("Address: {address}  ·  {}", report.summary()),
+                    color,
+                    (!tip.is_empty()).then_some(tip),
+                )
+            }
+            None => (
+                format!(
+                    "Address: {address}  ·  {} in the current load order",
+                    kit::count(self.modline.len(), "addon")
+                ),
+                kit::colors().secondary,
+                None,
+            ),
+        };
+        let is_active_target =
+            self.selection.selected_server_id.as_deref() == Some(server.id.as_str());
+        let right_controls_width = if is_active_target { 312.0 } else { 474.0 };
+        let sub_rect = rect(
+            left,
+            bottom,
+            details.width() - right_controls_width - 36.0,
+            36.0,
+        );
         kit::text(
             ui,
-            rect(left, bottom, details.width() - 420.0, 36.0),
-            &format!(
-                "Address: {address}  ·  {} in the current load order",
-                kit::count(self.modline.len(), "addon")
-            ),
+            sub_rect,
+            &sub_text,
             Font::Regular.id(12.0),
-            kit::colors().secondary,
+            sub_color,
             Align::Min,
         );
-        if kit::button("Copy Address")
-            .show(ui, rect(details.right() - 366.0, bottom, 146.0, 36.0))
-            .clicked()
-        {
+        if let Some(tip) = sub_tip {
+            ui.interact(
+                sub_rect,
+                ui.id().with(("compat-tip", &server.id)),
+                Sense::hover(),
+            )
+            .on_hover_text(tip);
+        }
+
+        let mut btn_right = details.right() - 20.0;
+        if !is_active_target {
+            let target_btn = rect(btn_right - 150.0, bottom, 150.0, 36.0);
+            if kit::button("Set as Target")
+                .show(ui, target_btn)
+                .on_hover_text("Select this server in the bottom bar Launch Target")
+                .clicked()
+            {
+                self.select_server(Some(server.id.clone()));
+                self.report(Ok(format!("Launch target set to {}", server.name)));
+            }
+            btn_right = target_btn.left() - 12.0;
+        }
+        let copy_btn = rect(btn_right - 134.0, bottom, 134.0, 36.0);
+        if kit::button("Copy Address").show(ui, copy_btn).clicked() {
             ui.ctx().copy_text(address);
             self.report(Ok("Server address copied".into()));
         }
-        if kit::button("Connect & Launch")
-            .icon("play")
-            .primary()
-            .enabled(self.blocker.is_none() && !self.scanning)
-            .show(ui, rect(details.right() - 208.0, bottom, 188.0, 36.0))
-            .clicked()
+        btn_right = copy_btn.left() - 12.0;
+        let check_btn = rect(btn_right - 132.0, bottom, 132.0, 36.0);
+        if kit::button(if checking_compat {
+            "Checking…"
+        } else {
+            "Check Mods"
+        })
+        .icon("modsets-check")
+        .enabled(!checking_compat)
+        .show(ui, check_btn)
+        .on_hover_text("Compare active load order against this server's required mods and pending repo updates")
+        .clicked()
         {
-            self.join(server.id);
+            self.check_server_compatibility(&server);
         }
-    }
-
-    fn join(&mut self, id: String) {
-        self.select_server(Some(id));
-        self.start_game();
     }
 
     fn server_table(&mut self, ui: &mut Ui, pane: Rect, selected: Option<&str>) {
@@ -263,7 +343,7 @@ impl App {
             };
             (
                 Rect::from_min_max(
-                    pos2(row.left() + 22.0, row.top()),
+                    pos2(row.left() + 34.0, row.top()),
                     pos2(row.right() - 770.0, row.bottom()),
                 ),
                 from_right(510.0, 180.0),
@@ -282,7 +362,7 @@ impl App {
         kit::column(
             ui,
             kit::inset_right(header, 20.0, 126.0, 38.0),
-            "ACTION",
+            "LAUNCH TARGET",
             Align::Max,
         );
         let list = Rect::from_min_max(pos2(pane.left(), pane.top() + 38.0), pane.max);
@@ -292,17 +372,64 @@ impl App {
                 ui,
                 list,
                 "No servers yet",
-                "Add a server to join it straight from the launch bar.",
+                "Add a server to select it in the launch bar.",
             );
         }
+        let can_reorder = servers.len() > 1;
+        let dragged = egui::DragAndDrop::payload::<ReorderServer>(ui.ctx()).map(|item| item.0);
+        let mut drop_slot: Option<(usize, f32)> = None;
+        let mut reorder: Option<(usize, usize)> = None;
+        let active_target_id = self.selection.selected_server_id.clone();
+
         kit::scroll(ui, list, "servers", |ui| {
-            for server in servers {
+            let pointer = dragged.and_then(|_| drag_scroll(ui, list));
+            for (index, server) in servers.iter().enumerate() {
                 let active = selected == Some(server.id.as_str());
+                let is_target = active_target_id.as_deref() == Some(server.id.as_str());
                 let (row, response) = kit::row(ui, 66.0, Sense::click());
                 response.widget_info(|| {
                     WidgetInfo::labeled(WidgetType::Button, true, format!("Server {}", server.name))
                 });
-                kit::row_background(ui, row, active, active, response.hovered());
+                kit::row_background(
+                    ui,
+                    row,
+                    active,
+                    active,
+                    response.hovered() || dragged == Some(index),
+                );
+                if can_reorder {
+                    let grip_area = rect(row.left() + 8.0, row.top(), 22.0, row.height());
+                    let handle = ui
+                        .interact(
+                            grip_area,
+                            ui.id().with(("server-drag", &server.id)),
+                            Sense::drag(),
+                        )
+                        .on_hover_cursor(CursorIcon::Grab)
+                        .on_hover_text("Drag to reorder");
+                    handle.widget_info(|| {
+                        WidgetInfo::labeled(
+                            WidgetType::Button,
+                            true,
+                            format!("Reorder {}", server.name),
+                        )
+                    });
+                    kit::drag_grip(ui, grip_area, handle.hovered() || dragged == Some(index));
+                    drag_row(ui, &handle, &server.name, ReorderServer(index));
+                }
+                if let Some(pointer) = pointer {
+                    if pointer.y >= row.top() && pointer.y <= row.bottom() {
+                        if pointer.y < row.center().y {
+                            drop_slot = Some((index, row.top()));
+                        } else {
+                            drop_slot = Some((index + 1, row.bottom()));
+                        }
+                    } else if index == 0 && pointer.y < row.top() {
+                        drop_slot = Some((0, row.top()));
+                    } else if index + 1 == servers.len() && pointer.y > row.bottom() {
+                        drop_slot = Some((servers.len(), row.bottom()));
+                    }
+                }
                 let (name, address, port, [ping, players], access) = columns(row);
                 kit::text(
                     ui,
@@ -328,7 +455,7 @@ impl App {
                     kit::colors().muted,
                     Align::Min,
                 );
-                let (delay, count, color) = match self.online.statuses.get(&key(&server)) {
+                let (delay, count, color) = match self.online.statuses.get(&key(server)) {
                     Some(Some(Ok(status))) => (
                         format!("{} ms", status.ping),
                         format!("{}/{}", status.players, status.max_players),
@@ -365,23 +492,54 @@ impl App {
                         Align::Min,
                     );
                 }
-                let mut join = kit::button("Join")
+                if is_target {
+                    let badge = kit::inset_right(row, 20.0, 114.0, 30.0);
+                    kit::icon(
+                        ui,
+                        kit::inset(badge, 12.0, 12.0, 12.0),
+                        "check",
+                        kit::colors().accent,
+                    );
+                    kit::text(
+                        ui,
+                        Rect::from_min_max(pos2(badge.left() + 28.0, badge.top()), badge.max),
+                        "Active Target",
+                        Font::Medium.id(11.5),
+                        kit::colors().accent,
+                        Align::Min,
+                    );
+                } else if kit::button("Set as Target")
                     .size(11.5)
                     .salt(&server.id)
-                    .enabled(self.blocker.is_none() && !self.scanning);
-                if active {
-                    join = join.primary();
-                }
-                if join
-                    .show(ui, kit::inset_right(row, 20.0, 102.0, 30.0))
+                    .show(ui, kit::inset_right(row, 20.0, 114.0, 30.0))
+                    .on_hover_text("Select this server in the bottom bar Launch Target")
                     .clicked()
                 {
-                    self.join(server.id.clone());
+                    self.online.selected = Some(server.id.clone());
+                    self.select_server(Some(server.id.clone()));
                 }
                 if response.clicked() {
                     self.online.selected = Some(server.id.clone());
                 }
             }
+            if let (Some(from), Some((to, line_y))) = (dragged, drop_slot) {
+                let bar = rect(list.left() + 12.0, line_y - 1.0, list.width() - 24.0, 2.0);
+                kit::fill(ui, bar, kit::colors().accent);
+                if ui.input(|input| input.pointer.any_released()) {
+                    reorder = Some((from, to));
+                }
+            }
         });
+        if let Some((from, to)) = reorder {
+            let mut settings = self.options.settings.clone();
+            if from < settings.servers.len() {
+                let target = if to > from { to - 1 } else { to };
+                if target != from && target < settings.servers.len() {
+                    let moved = settings.servers.remove(from);
+                    settings.servers.insert(target, moved);
+                    self.save_settings(settings);
+                }
+            }
+        }
     }
 }

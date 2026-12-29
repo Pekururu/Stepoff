@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>edit_friend_foe_status</title>
+  <path d="M9.5 4a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7z M2.5 21v-4l2.5-2h9l2.5 2v4" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M16 5h5v14h-5" fill="none" stroke="#e6e9e8" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M17.5 9h2 M17.5 13h2" fill="none" stroke="#6d7172" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>

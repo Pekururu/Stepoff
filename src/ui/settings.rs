@@ -8,7 +8,7 @@ use super::{
     dialogs::{Answer, Dialog, buttons, title_row},
     kit::{self, Font, rect},
 };
-use crate::look::{self, Look, Palette, Rgb};
+use crate::look::{self, FontScale, Look, Palette, Rgb, UiFont};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SettingsTab {
@@ -65,7 +65,7 @@ impl App {
         let mut answer = Answer::Open;
         let mut ts3_action: Option<bool> = None;
 
-        let closed = kit::modal(ctx, "settings", vec2(640.0, 524.0), |ui, area| {
+        let closed = kit::modal(ctx, "settings", vec2(640.0, 596.0), |ui, area| {
             let y = title_row(ui, area, "Settings");
             let mut x = area.left() + 24.0;
             for (tab, label, width) in SettingsTab::ALL {
@@ -95,7 +95,7 @@ impl App {
         });
 
         if form.look != before_look {
-            kit::apply(ctx, &form.look.colors());
+            kit::apply_look(ctx, &form.look);
         }
         if let Some(install) = ts3_action {
             form.ts3_notice = Some(if install {
@@ -114,7 +114,7 @@ impl App {
             _ => false,
         };
         if !kept {
-            kit::apply(ctx, &self.look.colors());
+            kit::apply_look(ctx, &self.look);
         }
         None
     }
@@ -260,16 +260,17 @@ fn general_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
 
 fn look_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> Option<bool> {
     palettes(ui, area.left() + 24.0, top, &mut form.look);
-    sliders(ui, area, top + 80.0, form);
+    sliders(ui, area, top + 78.0, form);
+    typography_row(ui, area, top + 218.0, &mut form.look);
     let ts3_action = teamspeak_theme_row(
         ui,
-        rect(area.left() + 24.0, top + 224.0, area.width() - 48.0, 74.0),
+        rect(area.left() + 24.0, top + 286.0, area.width() - 48.0, 74.0),
         &form.ts3_status,
         form.ts3_notice.as_ref(),
     );
     let colors = form.look.colors();
     if look::contrast(colors.background, colors.text) < 4.5 {
-        let place = rect(area.left() + 24.0, top + 310.0, area.width() - 48.0, 20.0);
+        let place = rect(area.left() + 24.0, top + 372.0, area.width() - 48.0, 20.0);
         let warning = "This text colour is hard to read on this background.";
         kit::text(
             ui,
@@ -281,6 +282,40 @@ fn look_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> Optio
         );
     }
     ts3_action
+}
+
+fn typography_row(ui: &Ui, area: Rect, top: f32, look: &mut Look) {
+    let left = area.left() + 24.0;
+    kit::text(
+        ui,
+        rect(left, top, 280.0, 18.0),
+        "Text size",
+        Font::Medium.id(11.5),
+        kit::colors().secondary,
+        Align::Min,
+    );
+    for (index, scale) in FontScale::ALL.into_iter().enumerate() {
+        let place = rect(left + index as f32 * 68.0, top + 22.0, 62.0, 30.0);
+        if kit::tab(ui, place, scale.label(), None, look.font_scale == scale) {
+            look.font_scale = scale;
+        }
+    }
+
+    let font_left = left + 312.0;
+    kit::text(
+        ui,
+        rect(font_left, top, 280.0, 18.0),
+        "Font family",
+        Font::Medium.id(11.5),
+        kit::colors().secondary,
+        Align::Min,
+    );
+    for (index, font) in UiFont::ALL.into_iter().enumerate() {
+        let place = rect(font_left + index as f32 * 94.0, top + 22.0, 88.0, 30.0);
+        if kit::tab(ui, place, font.label(), None, look.ui_font == font) {
+            look.ui_font = font;
+        }
+    }
 }
 
 fn language_tab(ui: &mut Ui, area: Rect, top: f32) {
@@ -347,7 +382,7 @@ fn teamspeak_theme_row(
             kit::colors().secondary,
         ),
         None if status.teamspeak_found => (
-            "Borderless dark skin + 24 custom icons, synced with this palette",
+            "Unified dark stylepack + full Flea-cut icon set, synced with this palette",
             kit::colors().secondary,
         ),
         None => (
@@ -485,6 +520,7 @@ fn sliders(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
         form.look = Look {
             palette: Palette::Custom,
             custom: colors,
+            ..form.look
         };
     }
 }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
+  <title>moderated</title>
+  <path d="M4 4h16v16H4z" fill="none" stroke="#e8c252" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M8 16V8l4 4.5L16 8v8" fill="none" stroke="#e8c252" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+</svg>

@@ -99,8 +99,9 @@ pub(super) fn find_extra_files(
             })
         })
     };
-    // Unfinished downloads and archives of Arma3Sync, which it leaves alone too.
-    let temporary = |path: &str| path.contains(".part") || path.contains(".pbo.zip");
+    // Unfinished downloads and archives of Arma3Sync, plus Swifty's local mod.srf.
+    let temporary =
+        |path: &str| path.contains(".part") || path.contains(".pbo.zip") || path == "mod.srf";
     folders
         .iter()
         .map(|(local, _)| local)
@@ -273,32 +274,39 @@ pub(super) fn build_sync_plan_controlled<F: Fn(CheckProgress)>(
                 Ok(metadata) if !metadata.is_file() || metadata.len() != entry.size => {
                     Verdict::Act(SyncAction::Replace)
                 }
-                Ok(metadata) => match &entry.sha1 {
-                    Some(expected) => {
-                        let modified = crate::check_cache::modified_at(&metadata);
-                        stamps[index] = modified;
-                        let key = entry.local_path.to_string_lossy();
-                        match if full_verification {
-                            None
-                        } else {
-                            cache.hash_of(&key, entry.size, modified)
-                        } {
-                            // Unchanged since it was last hashed, so its hash is
-                            // known; the comparison still happens.
-                            Some(known) if known.eq_ignore_ascii_case(expected) => {
-                                Verdict::Verified
-                            }
-                            Some(_) => Verdict::Act(SyncAction::Replace),
-                            None => {
-                                to_hash.push(index);
-                                Verdict::Hash
+                Ok(metadata) => {
+                    let expected_cache = if let Some(swifty_hex) = &entry.swifty_checksum {
+                        Some(swifty::cache_value(swifty_hex))
+                    } else {
+                        entry.sha1.clone()
+                    };
+                    match expected_cache {
+                        Some(expected) => {
+                            let modified = crate::check_cache::modified_at(&metadata);
+                            stamps[index] = modified;
+                            let key = entry.local_path.to_string_lossy();
+                            match if full_verification {
+                                None
+                            } else {
+                                cache.hash_of(&key, entry.size, modified)
+                            } {
+                                // Unchanged since it was last hashed, so its hash is
+                                // known; the comparison still happens.
+                                Some(known) if known.eq_ignore_ascii_case(&expected) => {
+                                    Verdict::Verified
+                                }
+                                Some(_) => Verdict::Act(SyncAction::Replace),
+                                None => {
+                                    to_hash.push(index);
+                                    Verdict::Hash
+                                }
                             }
                         }
+                        // No published hash: only an empty file can be taken on trust.
+                        None if entry.size == 0 => Verdict::Verified,
+                        None => Verdict::Act(SyncAction::Replace),
                     }
-                    // No published hash: only an empty file can be taken on trust.
-                    None if entry.size == 0 => Verdict::Verified,
-                    None => Verdict::Act(SyncAction::Replace),
-                },
+                }
             });
         }
     }
@@ -332,10 +340,13 @@ pub(super) fn build_sync_plan_controlled<F: Fn(CheckProgress)>(
         };
         let hash_one = |index: usize| -> Result<(usize, String), RepositoryError> {
             let entry = selected_entries[index];
-            let actual = sha1_reader(
-                destination.read(&entry.local_path).map_err(local_error)?,
-                control,
-            )?;
+            let file = destination.read(&entry.local_path).map_err(local_error)?;
+            let actual = if entry.swifty_checksum.is_some() {
+                let hex = swifty::hash_reader(file, &entry.swifty_parts, control)?;
+                swifty::cache_value(&hex)
+            } else {
+                sha1_reader(file, control)?
+            };
             hashed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             hashed_bytes.fetch_add(entry.size, std::sync::atomic::Ordering::Relaxed);
             Ok((index, actual))
@@ -390,8 +401,12 @@ pub(super) fn build_sync_plan_controlled<F: Fn(CheckProgress)>(
         for outcome in collected {
             let (index, actual) = outcome?;
             let entry = selected_entries[index];
-            let expected = entry.sha1.as_ref().expect("only hashed entries are queued");
-            hash_matches[index] = actual.eq_ignore_ascii_case(expected);
+            let expected = if let Some(swifty_hex) = &entry.swifty_checksum {
+                swifty::cache_value(swifty_hex)
+            } else {
+                entry.sha1.clone().expect("only hashed entries are queued")
+            };
+            hash_matches[index] = actual.eq_ignore_ascii_case(&expected);
             cache.remember(
                 &entry.local_path.to_string_lossy(),
                 entry.size,

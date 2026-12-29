@@ -34,7 +34,7 @@ fn explains_how_to_begin_and_what_changed() {
     assert!(first.query_by_label("Pick the Arma 3 folder").is_none());
     shot(&mut first, "first-start");
     click(&mut first, "Add a repository");
-    first.get_by_label("Autoconfig URL");
+    first.get_by_label("Repository URL");
     click(&mut first, "Cancel");
     click(&mut first, "Skip");
     assert!(first.query_by_label("Add a repository").is_none());

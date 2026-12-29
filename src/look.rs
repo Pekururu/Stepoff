@@ -24,10 +24,65 @@ pub struct Colors {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FontScale {
+    Small,
+    #[default]
+    Normal,
+    Large,
+    Extra,
+}
+
+impl FontScale {
+    pub const ALL: [Self; 4] = [Self::Small, Self::Normal, Self::Large, Self::Extra];
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Small => 0.90,
+            Self::Normal => 1.00,
+            Self::Large => 1.15,
+            Self::Extra => 1.25,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "90%",
+            Self::Normal => "100%",
+            Self::Large => "115%",
+            Self::Extra => "125%",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiFont {
+    #[default]
+    Inter,
+    System,
+    Mono,
+}
+
+impl UiFont {
+    pub const ALL: [Self; 3] = [Self::Inter, Self::System, Self::Mono];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inter => "Inter",
+            Self::System => "System",
+            Self::Mono => "Monospace",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Look {
     pub palette: Palette,
     pub custom: Colors,
+    pub font_scale: FontScale,
+    pub ui_font: UiFont,
 }
 
 impl Palette {

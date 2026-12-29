@@ -205,6 +205,18 @@ impl State {
             .count()
     }
 
+    pub fn pending_update_names(&self) -> Vec<String> {
+        self.saved
+            .iter()
+            .filter(|saved| {
+                self.details
+                    .get(&saved.id)
+                    .is_some_and(|detail| detail.updates().is_some())
+            })
+            .map(|saved| saved.name.clone())
+            .collect()
+    }
+
     fn pending_bytes(&self) -> u64 {
         self.details
             .values()
@@ -788,7 +800,7 @@ impl App {
                     ui,
                     list,
                     "No repositories yet",
-                    "Add one with the autoconfig URL your unit gave you.",
+                    "Add one with the Arma3Sync or Swifty URL your unit gave you.",
                 );
             } else {
                 empty(
@@ -850,11 +862,16 @@ impl App {
         let (left, top) = (card.left() + 20.0, card.top());
         let badge = rect(left, top + 20.0, 64.0, 64.0);
         ui.painter().rect_filled(badge, 14.0, kit::colors().input);
+        let is_swifty = is_swifty_repo(saved, detail.snapshot.as_ref());
         kit::icon(
             ui,
-            badge.shrink(12.0),
-            badge_icon(&saved.id),
-            kit::colors().text,
+            badge.shrink(14.0),
+            if is_swifty { "swifty" } else { "arma3sync" },
+            if highlight {
+                kit::colors().accent
+            } else {
+                kit::colors().text
+            },
         );
         let text_width = card.width() - 176.0;
         kit::text(
@@ -876,8 +893,13 @@ impl App {
         let contents = detail.snapshot.as_ref().map_or_else(
             || "Not connected yet".to_owned(),
             |snapshot| {
+                let kind = if snapshot.repository.protocol.starts_with("SWIFTY") {
+                    "Swifty"
+                } else {
+                    "Arma3Sync"
+                };
                 format!(
-                    "{}  ·  {}",
+                    "{kind}  ·  {}  ·  {}",
                     kit::count(snapshot.addons.len(), "addon"),
                     kit::bytes(snapshot.manifest.total_bytes)
                 )
@@ -1253,11 +1275,25 @@ impl App {
             kit::bars(ui, bars, speed.samples.iter().copied());
         }
         let line = rect(left, top + 58.0, width, 24.0);
+        let is_swifty = self
+            .repositories
+            .saved
+            .iter()
+            .find(|saved| saved.id == job.repository)
+            .is_some_and(|saved| {
+                is_swifty_repo(
+                    saved,
+                    self.repositories
+                        .details
+                        .get(&saved.id)
+                        .and_then(|detail| detail.snapshot.as_ref()),
+                )
+            });
         kit::icon(
             ui,
             kit::inset(line, 0.0, 22.0, 22.0),
-            badge_icon(&job.repository),
-            kit::colors().text,
+            if is_swifty { "swifty" } else { "arma3sync" },
+            kit::colors().accent,
         );
         kit::text(
             ui,
@@ -1423,15 +1459,12 @@ fn block_on<T>(
 }
 
 /// A stable badge per repository; arma3sync publishes no artwork.
-fn badge_icon(id: &str) -> &'static str {
-    const BADGES: [&str; 4] = [
-        "repo-badge-main",
-        "repo-badge-staging",
-        "repo-badge-dev",
-        "repo-badge-terrains",
-    ];
-    let sum = id.bytes().map(usize::from).sum::<usize>();
-    BADGES[sum % BADGES.len()]
+fn is_swifty_repo(saved: &SavedRepository, snapshot: Option<&RepositorySnapshot>) -> bool {
+    if let Some(snapshot) = snapshot {
+        return snapshot.repository.protocol.starts_with("SWIFTY");
+    }
+    let lower = saved.autoconfig_url.to_ascii_lowercase();
+    lower.ends_with("/repo.json") || lower.contains("swifty")
 }
 /// Points addon groups at `destination` where they mean addons of `old`, which
 /// has the addons in `names`, if that is known. Returns the new addon IDs by

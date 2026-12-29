@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="32" viewBox="0 0 32 32">
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24">
   <title>bookmark_manager</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <polygon points="8.5,5 23.5,5 23.5,27 16,21.5 8.5,27" fill="#212425" stroke="#b0b3b3" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="16" cy="12.5" r="3" fill="#ffb547"/>
-  </g>
+  <path d="M5 3h14v18l-7-5-7 5z" fill="none" stroke="#e6e9e8" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
+  <path d="M9 9h6" fill="none" stroke="#6d7172" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="4"/>
 </svg>

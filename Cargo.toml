@@ -1,6 +1,6 @@
 [package]
 name = "stepoff"
-version = "0.6.0"
+version = "0.7.0"
 description = "A native Arma 3 launcher and addon manager"
 authors = ["Stepoff contributors"]
 license = "GPL-3.0-only"
@@ -15,6 +15,7 @@ flate2 = "1"
 fs2 = "0.4"
 jaded = { version = "0.5", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "blocking"] }
+md-5 = "0.10"
 md4 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"
@@ -36,6 +37,7 @@ rustix = { version = "1", features = ["fs"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.32", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
+tar = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.32", default-features = false, features = ["accesskit", "wgpu"] }
@@ -64,6 +66,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.md4]
+opt-level = 3
+
+[profile.release.package.md-5]
 opt-level = 3
 
 [profile.release.package.flate2]
