@@ -137,11 +137,18 @@ impl LauncherSettings {
 }
 
 pub fn view() -> Result<LauncherOptionsView, String> {
-    build_view(load()?)
+    build_view(load()?, crate::steam::discover_arma().as_ref())
 }
 
 pub fn preview(settings: LauncherSettings) -> Result<LauncherOptionsView, String> {
-    build_view(settings)
+    build_view(settings, crate::steam::discover_arma().as_ref())
+}
+
+pub fn preview_with(
+    settings: LauncherSettings,
+    installation: Option<&crate::steam::ArmaInstallation>,
+) -> Result<LauncherOptionsView, String> {
+    build_view(settings, installation)
 }
 
 pub fn save(settings: LauncherSettings) -> Result<LauncherOptionsView, String> {
@@ -149,7 +156,7 @@ pub fn save(settings: LauncherSettings) -> Result<LauncherOptionsView, String> {
     let path = config_path()?;
     let _lock = crate::persistence::lock(&path)?;
     crate::persistence::save(&path, &settings)?;
-    build_view(settings)
+    build_view(settings, crate::steam::discover_arma().as_ref())
 }
 
 /// Checks settings without saving them.
@@ -192,17 +199,17 @@ pub(crate) fn load() -> Result<LauncherSettings, String> {
     Ok(settings)
 }
 
-fn build_view(settings: LauncherSettings) -> Result<LauncherOptionsView, String> {
+fn build_view(
+    settings: LauncherSettings,
+    installation: Option<&crate::steam::ArmaInstallation>,
+) -> Result<LauncherOptionsView, String> {
     validate(&settings)?;
-    let installation = crate::steam::discover_arma();
     let executable = installation
-        .as_ref()
         .map(|item| item.game_directory.join("arma3_x64.exe"))
         .filter(|path| path.is_file());
     #[cfg(target_os = "linux")]
     let profiles = installation
-        .as_ref()
-        .map(|item| discover_profiles(&item.prefix_directory.join("pfx/drive_c/users")))
+        .map(|item| discover_proton_profiles(&item.prefix_directory.join("pfx/drive_c/users")))
         .unwrap_or_default();
     #[cfg(windows)]
     let profiles = std::env::var_os("USERPROFILE")
@@ -210,16 +217,12 @@ fn build_view(settings: LauncherSettings) -> Result<LauncherOptionsView, String>
         .map(|home| discover_profiles(&home.join("Documents")))
         .unwrap_or_default();
     let environment = LauncherEnvironment {
-        game_directory: installation
-            .as_ref()
-            .map(|item| path_string(&item.game_directory)),
+        game_directory: installation.map(|item| path_string(&item.game_directory)),
         executable: executable.as_ref().map(|path| path_string(path)),
         #[cfg(windows)]
         prefix_directory: None,
         #[cfg(target_os = "linux")]
-        prefix_directory: installation
-            .as_ref()
-            .map(|item| path_string(&item.prefix_directory)),
+        prefix_directory: installation.map(|item| path_string(&item.prefix_directory)),
         #[cfg(windows)]
         selected_proton: None,
         #[cfg(target_os = "linux")]
@@ -448,15 +451,45 @@ pub(crate) fn validate_profile(profile: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn discover_profiles(root: &Path) -> Vec<String> {
-    let mut profiles = WalkDir::new(root)
-        .max_depth(8)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_file())
-        .filter_map(|entry| profile_name(entry.path()))
-        .collect::<Vec<_>>();
+/// Walks only Arma 3's profile folders under a `Documents` directory so large
+/// user document trees or OneDrive folders are never crawled.
+fn discover_profiles(documents_dir: &Path) -> Vec<String> {
+    let mut profiles = Vec::new();
+    for folder in ["Arma 3", "Arma 3 - Other Profiles"] {
+        let dir = documents_dir.join(folder);
+        if !dir.is_dir() {
+            continue;
+        }
+        profiles.extend(
+            WalkDir::new(dir)
+                .max_depth(3)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_file())
+                .filter_map(|entry| profile_name(entry.path())),
+        );
+    }
+    profiles.sort_by_key(|item| item.to_ascii_lowercase());
+    profiles.dedup();
+    profiles
+}
+
+#[cfg(target_os = "linux")]
+fn discover_proton_profiles(users_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(users_dir) else {
+        return Vec::new();
+    };
+    let mut profiles = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let user_dir = entry.path();
+        for docs in ["Documents", "My Documents"] {
+            profiles.extend(discover_profiles(&user_dir.join(docs)));
+        }
+    }
     profiles.sort_by_key(|item| item.to_ascii_lowercase());
     profiles.dedup();
     profiles

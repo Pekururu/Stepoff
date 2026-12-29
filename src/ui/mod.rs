@@ -186,6 +186,8 @@ pub struct App {
     allocators: Vec<String>,
 
     generation: u64,
+    catalog_version: u64,
+    measures_version: u64,
     scanning: bool,
     measuring: bool,
     blocker: Option<String>,
@@ -196,6 +198,7 @@ pub struct App {
     sources: Vec<AddonSource>,
     dlc: DlcDetection,
     measures: HashMap<String, Measure>,
+    cached_preview: Option<String>,
 
     addons: addons::State,
     addon_options: options::State,
@@ -205,7 +208,7 @@ pub struct App {
     dialog: Option<dialogs::Dialog>,
     palette: Option<dialogs::Palette>,
     launch: Option<dialogs::Launch>,
-    trail: trail::Trail,
+    trail: Option<trail::Trail>,
     #[cfg(any(windows, target_os = "linux"))]
     painted: Instant,
     /// First start, and its explanation was not skipped.
@@ -259,6 +262,8 @@ impl App {
             },
             allocators: Vec::new(),
             generation: 0,
+            catalog_version: 0,
+            measures_version: 0,
             scanning: false,
             measuring: false,
             blocker: None,
@@ -272,6 +277,7 @@ impl App {
                 dlcs: Vec::new(),
             },
             measures: HashMap::new(),
+            cached_preview: None,
             addons: Default::default(),
             addon_options: Default::default(),
             online: Default::default(),
@@ -280,7 +286,7 @@ impl App {
             dialog: None,
             palette: None,
             launch: None,
-            trail: trail::Trail::new(ctx),
+            trail: None,
             #[cfg(any(windows, target_os = "linux"))]
             painted: Instant::now(),
             welcome: false,
@@ -358,6 +364,7 @@ impl App {
             Ok(groups) => {
                 self.groups = groups;
                 self.modline = self.selection.modline(&self.groups);
+                self.invalidate_command_preview();
             }
             Err(error) => self.report(Err(error)),
         }
@@ -371,6 +378,7 @@ impl App {
             Ok(selection) => {
                 self.selection = selection;
                 self.modline = self.selection.modline(&self.groups);
+                self.invalidate_command_preview();
             }
             Err(error) => self.report(Err(error)),
         }
@@ -381,9 +389,23 @@ impl App {
             return;
         }
         match launcher_options::store(&settings) {
-            Ok(()) => self.options.settings = settings,
+            Ok(()) => {
+                self.options.settings = settings;
+                self.invalidate_command_preview();
+            }
             Err(error) => self.report(Err(error)),
         }
+    }
+
+    pub(super) fn invalidate_command_preview(&mut self) {
+        self.cached_preview = None;
+    }
+
+    pub(super) fn cached_command_preview(&mut self) -> &str {
+        if self.cached_preview.is_none() {
+            self.cached_preview = Some(self.command_preview());
+        }
+        self.cached_preview.as_deref().unwrap_or_default()
     }
 
     /// Rescans sources, DLC and the game install, then measures folder sizes.
@@ -393,32 +415,41 @@ impl App {
         self.measuring = true;
         let generation = self.generation;
         let settings = self.options.settings.clone();
-        // Finding player profiles walks the user's documents, which can take
-        // seconds. The addon lists should not wait for that.
         let worker = self.worker.clone();
         std::thread::spawn(move || {
-            if let Ok(view) = launcher_options::preview(settings) {
-                let allocators = view
-                    .environment
-                    .game_directory
-                    .as_deref()
-                    .map(launcher_options::allocators)
-                    .unwrap_or_default();
-                worker.send(Event::Environment(Box::new(view.environment), allocators));
-            }
-        });
-        let worker = self.worker.clone();
-        std::thread::spawn(move || {
+            // Discover Arma/Steam once and reuse across environment, Workshop,
+            // DLC, and readiness checks instead of repeating registry/VDF scans.
+            let installation = crate::steam::discover_arma();
+            // Finding player profiles walks Arma's profile folders; run it in
+            // parallel so the addon lists do not wait for it.
+            let env_worker = worker.clone();
+            let env_installation = installation.clone();
+            std::thread::spawn(move || {
+                if let Ok(view) =
+                    launcher_options::preview_with(settings, env_installation.as_ref())
+                {
+                    let allocators = view
+                        .environment
+                        .game_directory
+                        .as_deref()
+                        .map(launcher_options::allocators)
+                        .unwrap_or_default();
+                    env_worker.send(Event::Environment(Box::new(view.environment), allocators));
+                }
+            });
+
             let result = (|| {
                 // The lists should not wait for this to work.
-                let _ = sources::connect_workshop();
+                let _ = sources::connect_workshop_with(installation.as_ref());
+                let (catalog, sources) = sources::scan()?;
                 Ok(Scan {
-                    catalog: sources::catalog()?,
-                    sources: sources::list()?,
-                    dlc: dlc::detect(),
-                    blocker: game_launch::ready().err(),
-                    game: crate::steam::discover_arma()
-                        .map(|arma| arma.game_directory)
+                    catalog,
+                    sources,
+                    dlc: dlc::detect_in(installation.as_ref()),
+                    blocker: game_launch::ready_for(installation.as_ref()).err(),
+                    game: installation
+                        .as_ref()
+                        .map(|arma| &arma.game_directory)
                         .filter(|folder| folder.join(game_launch::GAME).is_file())
                         .map(|folder| folder.to_string_lossy().into_owned()),
                 })
@@ -474,6 +505,7 @@ impl App {
                             self.dlc = scan.dlc;
                             self.blocker = scan.blocker;
                             self.game = scan.game;
+                            self.catalog_version += 1;
                             self.relink_addons();
                         }
                         Err(error) => self.report(Err(error)),
@@ -481,6 +513,7 @@ impl App {
                 }
                 Event::Measured(generation, id, measure) if generation == self.generation => {
                     self.measures.insert(id, measure);
+                    self.measures_version += 1;
                 }
                 Event::MeasureDone(generation) if generation == self.generation => {
                     self.measuring = false;
@@ -489,6 +522,7 @@ impl App {
                 Event::Environment(environment, allocators) => {
                     self.options.environment = *environment;
                     self.allocators = allocators;
+                    self.invalidate_command_preview();
                 }
                 Event::Arma3Sync(folder) => self.arma3sync = Some(folder),
                 Event::Launching(step) => {
@@ -534,7 +568,10 @@ impl App {
                 Event::Repository(event) => self.repository_event(event),
                 Event::Preset(event) => self.preset_event(event),
                 Event::Server(server, result) => self.online.set_status(server, result),
-                Event::ExternalApps(event) => self.external_apps_event(event),
+                Event::ExternalApps(event) => {
+                    self.external_apps_event(event);
+                    self.invalidate_command_preview();
+                }
                 Event::ExternalAppsRunning(running) => self.external_apps_running_event(running),
                 Event::Notice(result) => self.report(result),
             }
@@ -1312,9 +1349,9 @@ impl App {
     }
 }
 
-/// Shortest time between two frames.
+/// Shortest time between two frames (~120 FPS cap during active interaction).
 #[cfg(any(windows, target_os = "linux"))]
-const FRAME: Duration = Duration::from_millis(4);
+const FRAME: Duration = Duration::from_millis(8);
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

@@ -35,6 +35,7 @@ impl App {
         match result {
             Ok(sources) => {
                 self.sources = sources;
+                self.catalog_version += 1;
                 self.scan();
             }
             Err(error) => self.report(Err(error)),

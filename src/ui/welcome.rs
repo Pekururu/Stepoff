@@ -183,7 +183,7 @@ impl App {
         }
     }
 
-    pub(super) fn news_dialog(&self, ctx: &Context) -> Option<Dialog> {
+    pub(super) fn news_dialog(&mut self, ctx: &Context) -> Option<Dialog> {
         let mut close = false;
         let closed = kit::modal(ctx, "news", vec2(640.0, trail::SIZE.y), |ui, area| {
             let left = self.trail_side(ui, area, trail::STEPS);
@@ -227,12 +227,14 @@ impl App {
 
     /// The trail on the left of a dialog, under its amber edge. Returns where
     /// the text beside it starts.
-    pub(super) fn trail_side(&self, ui: &Ui, area: Rect, lit: usize) -> f32 {
+    pub(super) fn trail_side(&mut self, ui: &Ui, area: Rect, lit: usize) -> f32 {
         let side = Rect::from_min_max(
             pos2(area.left(), area.top() + 2.0),
             pos2(area.left() + trail::SIZE.x, area.bottom()),
         );
-        self.trail.show(ui, side, lit);
+        self.trail
+            .get_or_insert_with(|| trail::Trail::new(ui.ctx()))
+            .show(ui, side, lit);
         side.right() + 32.0
     }
 }

@@ -12,43 +12,112 @@ use crate::launcher_options::{LauncherSettings, split_arguments};
 type Flag = (
     &'static str,
     &'static str,
+    fn(&LauncherSettings) -> bool,
     fn(&mut LauncherSettings) -> &mut bool,
 );
 
 const FLAGS: [Flag; 14] = [
-    ("Fullscreen", "Arma3.cfg", |s| &mut s.fullscreen),
-    ("Borderless Window", "Arma3.cfg", |s| &mut s.borderless),
-    ("Windowed Mode", "-window", |s| &mut s.windowed),
-    ("No Splash Screen", "-noSplash", |s| &mut s.no_splash),
-    ("Skip Intro", "-skipIntro", |s| &mut s.skip_intro),
-    ("Default World Empty", "-world=empty", |s| {
-        &mut s.world_empty
-    }),
-    ("Enable Hyper-Threading", "-enableHT", |s| &mut s.enable_ht),
-    ("Use Huge Pages", "-hugePages", |s| &mut s.huge_pages),
-    ("Show Script Errors", "-showScriptErrors", |s| {
-        &mut s.show_script_errors
-    }),
-    ("No Pause", "-noPause", |s| &mut s.no_pause),
-    ("File Patching", "-filePatching", |s| &mut s.file_patching),
-    ("No Logs", "-noLogs", |s| &mut s.no_logs),
-    ("Check Signatures", "-checkSignatures", |s| {
-        &mut s.check_signatures
-    }),
-    ("Headless Client", "-client", |s| &mut s.headless_client),
+    (
+        "Fullscreen",
+        "Arma3.cfg",
+        |s| s.fullscreen,
+        |s| &mut s.fullscreen,
+    ),
+    (
+        "Borderless Window",
+        "Arma3.cfg",
+        |s| s.borderless,
+        |s| &mut s.borderless,
+    ),
+    (
+        "Windowed Mode",
+        "-window",
+        |s| s.windowed,
+        |s| &mut s.windowed,
+    ),
+    (
+        "No Splash Screen",
+        "-noSplash",
+        |s| s.no_splash,
+        |s| &mut s.no_splash,
+    ),
+    (
+        "Skip Intro",
+        "-skipIntro",
+        |s| s.skip_intro,
+        |s| &mut s.skip_intro,
+    ),
+    (
+        "Default World Empty",
+        "-world=empty",
+        |s| s.world_empty,
+        |s| &mut s.world_empty,
+    ),
+    (
+        "Enable Hyper-Threading",
+        "-enableHT",
+        |s| s.enable_ht,
+        |s| &mut s.enable_ht,
+    ),
+    (
+        "Use Huge Pages",
+        "-hugePages",
+        |s| s.huge_pages,
+        |s| &mut s.huge_pages,
+    ),
+    (
+        "Show Script Errors",
+        "-showScriptErrors",
+        |s| s.show_script_errors,
+        |s| &mut s.show_script_errors,
+    ),
+    ("No Pause", "-noPause", |s| s.no_pause, |s| &mut s.no_pause),
+    (
+        "File Patching",
+        "-filePatching",
+        |s| s.file_patching,
+        |s| &mut s.file_patching,
+    ),
+    ("No Logs", "-noLogs", |s| s.no_logs, |s| &mut s.no_logs),
+    (
+        "Check Signatures",
+        "-checkSignatures",
+        |s| s.check_signatures,
+        |s| &mut s.check_signatures,
+    ),
+    (
+        "Headless Client",
+        "-client",
+        |s| s.headless_client,
+        |s| &mut s.headless_client,
+    ),
 ];
 
 const BEHAVIOR: &[Flag] = &[
-    ("Close Stepoff on launch", "", |s| &mut s.close_on_launch),
-    ("Auto-check repos on startup", "", |s| {
-        &mut s.check_repositories_on_start
-    }),
-    ("Check for Stepoff updates", "", |s| {
-        &mut s.check_for_updates
-    }),
-    ("Start TeamSpeak with Arma", "", |s| {
-        &mut s.launch_teamspeak_with_arma
-    }),
+    (
+        "Close Stepoff on launch",
+        "",
+        |s| s.close_on_launch,
+        |s| &mut s.close_on_launch,
+    ),
+    (
+        "Auto-check repos on startup",
+        "",
+        |s| s.check_repositories_on_start,
+        |s| &mut s.check_repositories_on_start,
+    ),
+    (
+        "Check for Stepoff updates",
+        "",
+        |s| s.check_for_updates,
+        |s| &mut s.check_for_updates,
+    ),
+    (
+        "Start TeamSpeak with Arma",
+        "",
+        |s| s.launch_teamspeak_with_arma,
+        |s| &mut s.launch_teamspeak_with_arma,
+    ),
 ];
 
 impl App {
@@ -136,24 +205,24 @@ impl App {
 
     fn flags(&mut self, ui: &mut Ui, flags: &[Flag], pane: Rect, top: f32, height: f32) {
         let column = (pane.width() - 32.0) / 2.0;
-        for (index, (label, argument, access)) in flags.iter().enumerate() {
+        for (index, (label, argument, read, write)) in flags.iter().enumerate() {
             let row = rect(
                 pane.left() + 32.0 + (index % 2) as f32 * column,
                 top + (index / 2) as f32 * height,
                 column - 34.0,
                 38.0,
             );
-            let mut settings = self.options.settings.clone();
-            let value = access(&mut settings);
+            let value = read(&self.options.settings);
             if kit::checkbox(
                 ui,
                 kit::inset(row, 0.0, 14.0, 14.0),
                 label,
                 label,
-                *value,
+                value,
                 true,
             ) {
-                *value = !*value;
+                let mut settings = self.options.settings.clone();
+                *write(&mut settings) = !value;
                 settings.keep_one_display_mode(&self.options.settings);
                 self.save_settings(settings);
                 continue;
@@ -163,7 +232,7 @@ impl App {
                 Rect::from_min_max(pos2(row.left() + 22.0, row.top()), row.max),
                 label,
                 Font::Medium.id(12.0),
-                if *value {
+                if value {
                     kit::colors().text
                 } else {
                     kit::colors().secondary
@@ -189,10 +258,8 @@ impl App {
             rect(left, top, 400.0, 44.0),
             "PERFORMANCE & COMMAND PREVIEW",
         );
-        let before = &self.options.settings;
-        let mut settings = before.clone();
         let threads = std::thread::available_parallelism().map_or(1, |count| count.get());
-        let mut changed = false;
+        let mut updated_settings: Option<LauncherSettings> = None;
 
         let field = |index: f32| {
             (
@@ -201,21 +268,25 @@ impl App {
             )
         };
         let cpu = (1..=threads.min(usize::from(u8::MAX)) as u8).collect::<Vec<_>>();
-        changed |= choice(
+        if let Some(picked) = choice(
             ui,
             field(0.0),
             "CPU Count (-cpuCount)",
             &format!("Auto ({threads} logical threads)"),
-            &mut settings.cpu_count,
+            &self.options.settings.cpu_count,
             &cpu,
             |value| value.to_string(),
-        );
-        changed |= choice(
+        ) {
+            updated_settings
+                .get_or_insert_with(|| self.options.settings.clone())
+                .cpu_count = picked;
+        }
+        if let Some(picked) = choice(
             ui,
             field(1.0),
             "Extra Threads (-exThreads)",
             "Auto",
-            &mut settings.ex_threads,
+            &self.options.settings.ex_threads,
             &[0, 1, 3, 5, 7],
             |value| {
                 let mut parts = Vec::new();
@@ -229,34 +300,50 @@ impl App {
                 }
                 format!("{value}  ({})", parts.join(" + "))
             },
-        );
-        changed |= choice(
+        ) {
+            updated_settings
+                .get_or_insert_with(|| self.options.settings.clone())
+                .ex_threads = picked;
+        }
+        if let Some(picked) = choice(
             ui,
             field(2.0),
             "Max System Memory (-maxMem)",
             "Auto",
-            &mut settings.max_memory,
+            &self.options.settings.max_memory,
             &[2048, 4096, 8192, 12288, 16384, 24576, 32768],
             |value| format!("{value} MB"),
-        );
-        changed |= choice(
+        ) {
+            updated_settings
+                .get_or_insert_with(|| self.options.settings.clone())
+                .max_memory = picked;
+        }
+        if let Some(picked) = choice(
             ui,
             field(3.0),
             "Max Video Memory (-maxVRAM)",
             "Auto",
-            &mut settings.max_vram,
+            &self.options.settings.max_vram,
             &[2048, 4096, 6144, 8192, 12288, 16384, 24576],
             |value| format!("{value} MB"),
-        );
-        changed |= choice(
+        ) {
+            updated_settings
+                .get_or_insert_with(|| self.options.settings.clone())
+                .max_vram = picked;
+        }
+        if let Some(picked) = choice(
             ui,
             field(4.0),
             "Memory Allocator (-malloc)",
             "Game default",
-            &mut settings.malloc,
+            &self.options.settings.malloc,
             &self.allocators,
             |value| value.clone(),
-        );
+        ) {
+            updated_settings
+                .get_or_insert_with(|| self.options.settings.clone())
+                .malloc = picked;
+        }
 
         field_label(
             ui,
@@ -273,12 +360,13 @@ impl App {
         );
         if response.lost_focus() {
             let arguments = split_arguments(&self.extra_arguments);
-            if arguments != settings.extra_arguments {
-                settings.extra_arguments = arguments;
-                changed = true;
+            if arguments != self.options.settings.extra_arguments {
+                updated_settings
+                    .get_or_insert_with(|| self.options.settings.clone())
+                    .extra_arguments = arguments;
             }
         }
-        if changed {
+        if let Some(settings) = updated_settings {
             self.save_settings(settings);
         }
 
@@ -293,7 +381,7 @@ impl App {
             rect(left + 22.0, top + 499.0, 260.0, 18.0),
             "LAUNCH COMMAND PREVIEW",
         );
-        let command = self.command_preview();
+        let command = self.cached_command_preview().to_owned();
         if kit::button("Copy CLI")
             .size(11.0)
             .show(ui, rect(pane.right() - 108.0, top + 494.0, 88.0, 26.0))
@@ -335,26 +423,23 @@ fn field_label(ui: &Ui, area: Rect, value: &str) {
 }
 
 /// Dropdown for an optional setting; the first entry clears it.
+/// Returns `Some(new_value)` only when the user picks a different value.
 fn choice<T: Clone + PartialEq>(
     ui: &Ui,
     (label_area, area): (Rect, Rect),
     label: &str,
     automatic: &str,
-    value: &mut Option<T>,
+    value: &Option<T>,
     values: &[T],
     show: impl Fn(&T) -> String,
-) -> bool {
+) -> Option<Option<T>> {
     field_label(ui, label_area, label);
     let mut options = vec![automatic.to_owned()];
     options.extend(values.iter().map(&show));
     let current = value.as_ref().map_or_else(|| automatic.to_owned(), show);
-    let Some(index) = kit::select(ui, area, label, &current, None, &options) else {
-        return false;
-    };
+    let index = kit::select(ui, area, label, &current, None, &options)?;
     let picked = index.checked_sub(1).map(|index| values[index].clone());
-    let changed = picked != *value;
-    *value = picked;
-    changed
+    (picked != *value).then_some(picked)
 }
 
 /// Inverse of [`launcher_options::split_arguments`], for showing saved arguments again.

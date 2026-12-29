@@ -28,7 +28,7 @@ use crate::{
     ts3_theme, voice_plugins,
 };
 
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -45,7 +45,9 @@ struct Snapshot {
     #[cfg(target_os = "linux")]
     report: DiagnosticReport,
     #[cfg(target_os = "linux")]
-    tools: Vec<HostDependency>,
+    lines: Vec<Line>,
+    #[cfg(not(target_os = "linux"))]
+    ts3_folders: Vec<(&'static str, PathBuf, bool)>,
 }
 
 struct Failure {
@@ -92,10 +94,14 @@ impl Change {
 fn collect_snapshot() -> Snapshot {
     #[cfg(target_os = "linux")]
     {
+        let voice = voice::status();
+        let report = diagnostics::report();
+        let tools = diagnostics::host_dependencies();
+        let lines = build_lines(&report, &tools);
         Snapshot {
-            voice: voice::status(),
-            report: diagnostics::report(),
-            tools: diagnostics::host_dependencies(),
+            voice,
+            report,
+            lines,
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -108,6 +114,22 @@ fn collect_snapshot() -> Snapshot {
         #[cfg(not(windows))]
         let executable: Option<String> = None;
         let theme = ts3_theme::status();
+        let ts3_folders = ts3_theme::ts3_config_dir()
+            .map(|root| {
+                [
+                    ("TeamSpeak plugins", root.join("plugins")),
+                    ("TeamSpeak themes (styles)", root.join("styles")),
+                    ("TeamSpeak icon packs (gfx)", root.join("gfx")),
+                    ("TeamSpeak config folder", root),
+                ]
+                .into_iter()
+                .map(|(label, path)| {
+                    let available = path.is_dir();
+                    (label, path, available)
+                })
+                .collect()
+            })
+            .unwrap_or_default();
         Snapshot {
             voice: VoiceStatus {
                 prefix_initialized: true,
@@ -124,6 +146,7 @@ fn collect_snapshot() -> Snapshot {
                 dark_theme_installed: theme.installed,
                 voice_plugins,
             },
+            ts3_folders,
         }
     }
 }
@@ -147,16 +170,11 @@ struct Line {
 }
 
 #[cfg(target_os = "linux")]
-fn lines(snapshot: &Snapshot) -> Vec<Line> {
-    let missing = |id: &str| {
-        snapshot
-            .tools
-            .iter()
-            .find(|tool| tool.id == id && !tool.installed)
-    };
+fn build_lines(report: &DiagnosticReport, tools: &[HostDependency]) -> Vec<Line> {
+    let missing = |id: &str| tools.iter().find(|tool| tool.id == id && !tool.installed);
     let mut covered = Vec::new();
     let mut lines = Vec::new();
-    for check in &snapshot.report.checks {
+    for check in &report.checks {
         let passed = matches!(check.status, DiagnosticStatus::Pass);
         let hints = tools_for(&check.id)
             .iter()
@@ -178,7 +196,7 @@ fn lines(snapshot: &Snapshot) -> Vec<Line> {
             },
         });
     }
-    for tool in &snapshot.tools {
+    for tool in tools {
         if !tool.installed && !covered.contains(&tool.id) {
             lines.push(Line {
                 status: DiagnosticStatus::Warning,
@@ -435,7 +453,7 @@ impl App {
         #[cfg(target_os = "linux")]
         self.checks_view(ui, bottom, &snapshot);
         #[cfg(not(target_os = "linux"))]
-        self.windows_voice_guards_view(ui, bottom, &snapshot.voice);
+        self.windows_voice_guards_view(ui, bottom, &snapshot);
 
         self.external_apps.snapshot = Some(snapshot);
     }
@@ -688,7 +706,8 @@ impl App {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn windows_voice_guards_view(&mut self, ui: &mut Ui, area: Rect, voice: &VoiceStatus) {
+    fn windows_voice_guards_view(&mut self, ui: &mut Ui, area: Rect, snapshot: &Snapshot) {
+        let voice = &snapshot.voice;
         let (left, right) = panes(area);
         kit::fill(ui, left, kit::colors().surface);
         kit::fill(ui, right, kit::colors().surface);
@@ -812,20 +831,9 @@ impl App {
         kit::heading(ui, head(right), "TEAMSPEAK FOLDERS");
         let folders_list = Rect::from_min_max(pos2(right.left(), right.top() + 44.0), right.max);
         let mut open = None;
-        let ts3_root = ts3_theme::ts3_config_dir();
-        let items: Vec<(&str, PathBuf)> = ts3_root
-            .map(|root| {
-                vec![
-                    ("TeamSpeak plugins", root.join("plugins")),
-                    ("TeamSpeak themes (styles)", root.join("styles")),
-                    ("TeamSpeak icon packs (gfx)", root.join("gfx")),
-                    ("TeamSpeak config folder", root),
-                ]
-            })
-            .unwrap_or_default();
         kit::scroll(ui, folders_list, "win-folders", |ui| {
-            for (label, path) in &items {
-                let available = path.is_dir();
+            for (label, path, available) in &snapshot.ts3_folders {
+                let available = *available;
                 let (row, response) = kit::row(ui, 46.0, Sense::click());
                 kit::row_background(ui, row, false, false, available && response.hovered());
                 kit::icon(
@@ -871,7 +879,7 @@ impl App {
         let (left, right) = panes(area);
         kit::fill(ui, left, kit::colors().surface);
         kit::fill(ui, right, kit::colors().surface);
-        let lines = lines(snapshot);
+        let lines = &snapshot.lines;
         let count = |wanted: fn(&DiagnosticStatus) -> bool| {
             lines.iter().filter(|line| wanted(&line.status)).count()
         };
@@ -890,7 +898,7 @@ impl App {
         );
         let list = Rect::from_min_max(pos2(left.left(), left.top() + 44.0), left.max);
         kit::scroll(ui, list, "checks", |ui| {
-            for line in &lines {
+            for line in lines {
                 let (row, response) = kit::row(ui, 56.0, Sense::hover());
                 kit::row_background(ui, row, false, false, response.hovered());
                 response.widget_info(|| {
