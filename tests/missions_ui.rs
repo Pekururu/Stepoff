@@ -70,12 +70,18 @@ port = 2302
     );
 
     click(&mut harness, "Launcher Options");
-    wait_for(&mut harness, "Include MP missions");
     let preview_ok = harness.query_by_label("Copy CLI").is_some();
     assert!(preview_ok);
+    assert!(
+        harness.query_by_label("Include MP missions").is_none(),
+        "app settings belong in the Settings modal, not Launcher Options"
+    );
 
-    // Turning off "Include MP missions" hides `mpmissions` from the dropdown.
+    // Turning off "Include MP missions" in Settings hides `mpmissions` from the dropdown.
+    click(&mut harness, "Settings");
+    wait_for(&mut harness, "Include MP missions");
     click(&mut harness, "Include MP missions");
+    click(&mut harness, "Save");
     assert!(
         !launcher_options::view()
             .unwrap()

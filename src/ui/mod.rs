@@ -4,12 +4,12 @@ mod external_apps;
 mod import;
 mod kit;
 mod launcher;
-mod look;
 mod online;
 mod options;
 mod presets;
 mod profiles;
 mod repositories;
+mod settings;
 #[cfg(windows)]
 pub mod setup;
 mod trail;
@@ -1007,7 +1007,7 @@ impl App {
 
         let right = full.width() - 1280.0;
         let min_left = 176.0;
-        let max_right = (914.0 + right).max(min_left + 160.0);
+        let max_right = (876.0 + right).max(min_left + 160.0);
         let search_width = 460.0_f32.min(max_right - min_left);
         let search_left =
             ((full.width() - search_width) * 0.5).clamp(min_left, max_right - search_width);
@@ -1048,10 +1048,16 @@ impl App {
             self.palette = Some(Default::default());
         }
 
-        self.profile_menu(ui, rect(928.0 + right, 8.0, 150.0, 36.0));
+        self.profile_menu(ui, rect(890.0 + right, 8.0, 150.0, 36.0));
         let tools = kit::icon_button("tools-wrench", "Tools")
-            .show(ui, rect(1086.0 + right, 8.0, 34.0, 36.0));
+            .show(ui, rect(1048.0 + right, 8.0, 34.0, 36.0));
         egui::Popup::menu(&tools).show(|ui| self.tools_menu(ui));
+        if kit::icon_button("settings", "Settings")
+            .show(ui, rect(1086.0 + right, 8.0, 34.0, 36.0))
+            .clicked()
+        {
+            self.open_settings(settings::SettingsTab::General);
+        }
         let help =
             kit::icon_button("help-circle", "Help").show(ui, rect(1124.0 + right, 8.0, 34.0, 36.0));
         egui::Popup::menu(&help).show(|ui| {
@@ -1062,6 +1068,7 @@ impl App {
             ui.separator();
             for (keys, action) in [
                 ("Ctrl+K", "Search and jump"),
+                ("Ctrl+,", "Settings"),
                 ("F5", "Rescan addons"),
                 ("Esc", "Close dialog"),
             ] {
@@ -1242,9 +1249,6 @@ impl App {
         }
         if ui.button("Import from Arma3Sync").clicked() {
             self.open_import(None);
-        }
-        if ui.button("Look and Feel").clicked() {
-            self.open_look();
         }
     }
 
@@ -1565,6 +1569,11 @@ impl App {
                 Some(_) => None,
                 None => Some(Default::default()),
             };
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Comma))
+            && self.dialog.is_none()
+        {
+            self.open_settings(settings::SettingsTab::General);
         }
         if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F5)) {
             self.scan_fresh();

@@ -1,3 +1,3 @@
-Faster repository sync: Single-pass checks, batched disk syncs, and cached folder handles.
-Lower RAM & smaller downloads: Subsetted fonts, optimized backdrop, and compact zsync buffers.
-Instant repeat startup sizes: Cached and parallelized addon folder size & version scans.
+Eden Editor launch target: Pick servers or local missions from the bottom bar or Ctrl+K.
+Unified Settings modal: App behavior, Look & Feel, and Language in one place (Ctrl+,).
+Focused Launcher Options: Dedicated to Arma 3 executable, startup flags, and CLI preview.
