@@ -105,15 +105,28 @@ pub fn add(path: &str) -> Result<Vec<AddonSource>, String> {
 
     let mut config = load()?;
     remove_legacy_automatic_sources(&mut config.sources);
-    if config
-        .sources
-        .iter()
-        .any(|source| same_path(Path::new(&source.path), &canonical))
+    upsert_source(&mut config.sources, &canonical)?;
+    save(&config)?;
+    drop(_config_lock);
+    list()
+}
+
+fn upsert_source(sources: &mut Vec<StoredSource>, canonical: &Path) -> Result<(), String> {
+    if let Some(existing) = sources
+        .iter_mut()
+        .find(|source| same_path(Path::new(&source.path), canonical))
     {
-        return Err("this addon search directory is already configured".into());
+        if !existing.enabled {
+            existing.enabled = true;
+            return Ok(());
+        }
+        return Err(format!(
+            "{} is already configured",
+            display_source_path(canonical)
+        ));
     }
 
-    let kind = classify_selected_source(&canonical);
+    let kind = classify_selected_source(canonical);
     let name = match kind {
         SourceKind::Game => "Arma 3 directory".to_owned(),
         SourceKind::Workshop => "Steam Workshop".to_owned(),
@@ -128,16 +141,14 @@ pub fn add(path: &str) -> Result<Vec<AddonSource>, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    config.sources.push(StoredSource {
+    sources.push(StoredSource {
         id: format!("custom-{stamp:x}"),
         name,
         path: canonical.to_string_lossy().into_owned(),
         kind,
         enabled: true,
     });
-    save(&config)?;
-    drop(_config_lock);
-    list()
+    Ok(())
 }
 
 pub fn add_workshop() -> Result<Vec<AddonSource>, String> {
@@ -577,6 +588,17 @@ fn classify_selected_source(path: &Path) -> SourceKind {
     }
 }
 
+fn display_source_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        crate::game_launch::clean_windows_path(&path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        path.display().to_string()
+    }
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     match (fs::canonicalize(left), fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
@@ -633,6 +655,30 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert!(!sources[0].enabled);
         assert!(!inspect(&sources[0], &[]).managed_by_repository);
+    }
+
+    #[test]
+    fn re_enables_disabled_source_and_reports_path_when_already_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let mods_dir = temp.path().join("LOCAL_DEV");
+        fs::create_dir_all(&mods_dir).unwrap();
+        let canonical = fs::canonicalize(&mods_dir).unwrap();
+        let mut sources = Vec::new();
+
+        upsert_source(&mut sources, &canonical).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].enabled);
+
+        // Already enabled -> clear error naming the path.
+        let err = upsert_source(&mut sources, &canonical).unwrap_err();
+        assert!(err.contains("LOCAL_DEV"), "expected path in error: {err}");
+        assert!(err.contains("already configured"), "{err}");
+
+        // Disabled -> re-adding re-enables cleanly instead of erroring.
+        sources[0].enabled = false;
+        upsert_source(&mut sources, &canonical).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].enabled);
     }
 
     #[test]
