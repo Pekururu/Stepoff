@@ -211,15 +211,7 @@ fn build_view(
     let executable = installation
         .map(|item| item.game_directory.join("arma3_x64.exe"))
         .filter(|path| path.is_file());
-    #[cfg(target_os = "linux")]
-    let profiles = installation
-        .map(|item| discover_proton_profiles(&item.prefix_directory.join("pfx/drive_c/users")))
-        .unwrap_or_default();
-    #[cfg(windows)]
-    let profiles = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .map(|home| discover_profiles(&home.join("Documents")))
-        .unwrap_or_default();
+    let profiles = discover_all_profiles(&settings, installation);
     let environment = LauncherEnvironment {
         game_directory: installation.map(|item| path_string(&item.game_directory)),
         executable: executable.as_ref().map(|path| path_string(path)),
@@ -455,33 +447,70 @@ pub(crate) fn validate_profile(profile: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Discovers Arma 3 player profiles across all candidate `Documents` locations
+/// (including Windows 11 OneDrive/redirected `Documents` and Proton user folders)
+/// as well as any custom `-profiles=<dir>` path in Additional Parameters.
+fn discover_all_profiles(
+    settings: &LauncherSettings,
+    installation: Option<&crate::steam::ArmaInstallation>,
+) -> Vec<String> {
+    let mut documents = Vec::new();
+    #[cfg(windows)]
+    {
+        let _ = installation;
+        documents.extend(crate::display_mode::documents_windows());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(item) = installation {
+        let users_dir = item.prefix_directory.join("pfx/drive_c/users");
+        if let Ok(entries) = std::fs::read_dir(&users_dir) {
+            for entry in entries.filter_map(Result::ok) {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let user_dir = entry.path();
+                for docs in ["Documents", "My Documents"] {
+                    documents.push(user_dir.join(docs));
+                }
+            }
+        }
+    }
+
+    let custom_dirs: Vec<PathBuf> = settings
+        .extra_arguments
+        .iter()
+        .filter_map(|arg| {
+            let (flag, value) = arg.split_once('=')?;
+            flag.eq_ignore_ascii_case("-profiles")
+                .then(|| value.trim().trim_matches('"'))
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+        })
+        .collect();
+
+    discover_profiles_in(&documents, &custom_dirs)
+}
+
+fn discover_profiles_in(
+    documents_dirs: &[PathBuf],
+    custom_profile_dirs: &[PathBuf],
+) -> Vec<String> {
+    let mut profiles = Vec::new();
+    for docs in documents_dirs {
+        profiles.extend(discover_profiles(docs));
+    }
+    for custom in custom_profile_dirs {
+        if custom.is_dir() {
+            profiles.extend(scan_profile_root(custom));
+        }
+    }
+    dedup_profiles(profiles)
+}
+
 /// Walks only Arma 3's profile folders under a `Documents` directory so large
 /// user document trees or OneDrive folders are never crawled.
 fn discover_profiles(documents_dir: &Path) -> Vec<String> {
-    let mut profiles = Vec::new();
-    for folder in ["Arma 3", "Arma 3 - Other Profiles"] {
-        let dir = documents_dir.join(folder);
-        if !dir.is_dir() {
-            continue;
-        }
-        profiles.extend(
-            WalkDir::new(dir)
-                .max_depth(3)
-                .follow_links(false)
-                .into_iter()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_file())
-                .filter_map(|entry| profile_name(entry.path())),
-        );
-    }
-    profiles.sort_by_key(|item| item.to_ascii_lowercase());
-    profiles.dedup();
-    profiles
-}
-
-#[cfg(target_os = "linux")]
-fn discover_proton_profiles(users_dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(users_dir) else {
+    let Ok(entries) = std::fs::read_dir(documents_dir) else {
         return Vec::new();
     };
     let mut profiles = Vec::new();
@@ -489,13 +518,38 @@ fn discover_proton_profiles(users_dir: &Path) -> Vec<String> {
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        let user_dir = entry.path();
-        for docs in ["Documents", "My Documents"] {
-            profiles.extend(discover_profiles(&user_dir.join(docs)));
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("Arma 3")
+            || name.eq_ignore_ascii_case("Arma 3 - Other Profiles")
+        {
+            profiles.extend(scan_profile_root(&entry.path()));
         }
     }
-    profiles.sort_by_key(|item| item.to_ascii_lowercase());
-    profiles.dedup();
+    dedup_profiles(profiles)
+}
+
+fn scan_profile_root(dir: &Path) -> Vec<String> {
+    WalkDir::new(dir)
+        .max_depth(3)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| profile_name(entry.path()))
+        .collect()
+}
+
+fn dedup_profiles(mut profiles: Vec<String>) -> Vec<String> {
+    profiles.sort_by(|left, right| {
+        left.to_ascii_lowercase()
+            .cmp(&right.to_ascii_lowercase())
+            .then_with(|| left.cmp(right))
+    });
+    let mut seen = std::collections::HashSet::new();
+    profiles.retain(|item| seen.insert(item.to_ascii_lowercase()));
     profiles
 }
 
@@ -519,9 +573,13 @@ pub(crate) fn decode_profile_name(value: &str) -> Option<String> {
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let high = (bytes[index + 1] as char).to_digit(16)?;
-            let low = (bytes[index + 2] as char).to_digit(16)?;
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
+                (bytes[index + 1] as char).to_digit(16),
+                (bytes[index + 2] as char).to_digit(16),
+            )
+        {
             decoded.push((high * 16 + low) as u8);
             index += 3;
         } else {
@@ -614,8 +672,43 @@ port = 2302
             profile_name(Path::new("Test%20Player.Arma3Profile")).as_deref(),
             Some("Test Player")
         );
+        assert_eq!(
+            profile_name(Path::new("100%Ready.Arma3Profile")).as_deref(),
+            Some("100%Ready")
+        );
         assert!(profile_name(Path::new("steamuser.vars.Arma3Profile")).is_none());
         assert!(profile_name(Path::new("steamuser.3den.Arma3Profile")).is_none());
+    }
+
+    #[test]
+    fn discovers_profiles_across_redirected_documents_and_custom_profiles_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty_docs = temp.path().join("Documents");
+        let onedrive_docs = temp.path().join("OneDrive/Documents");
+        let custom_dir = temp.path().join("CustomProfiles");
+
+        // Standard Documents has only a differently-cased duplicate of `arman`;
+        // the real profiles live in redirected OneDrive Documents (Windows 11
+        // Known Folder Move) and a custom `-profiles=` folder.
+        let dup = empty_docs.join("Arma 3 - Other Profiles/Arman/Arman.Arma3Profile");
+        std::fs::create_dir_all(dup.parent().unwrap()).unwrap();
+        std::fs::write(dup, "").unwrap();
+        for rel in [
+            "Arma 3/maxwa.Arma3Profile",
+            "Arma 3/maxwa.vars.Arma3Profile",
+            "arma 3 - other profiles/arman/arman.Arma3Profile",
+            "arma 3 - other profiles/Max%20W/Max%20W.Arma3Profile",
+        ] {
+            let full = onedrive_docs.join(rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, "").unwrap();
+        }
+        let custom_profile = custom_dir.join("Users/zeus/zeus.Arma3Profile");
+        std::fs::create_dir_all(custom_profile.parent().unwrap()).unwrap();
+        std::fs::write(custom_profile, "").unwrap();
+
+        let found = super::discover_profiles_in(&[empty_docs, onedrive_docs], &[custom_dir]);
+        assert_eq!(found, vec!["Arman", "Max W", "maxwa", "zeus"]);
     }
     #[test]
     fn rejects_names_that_collide_with_companion_files() {

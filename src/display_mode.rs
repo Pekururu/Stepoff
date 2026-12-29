@@ -75,21 +75,98 @@ pub(crate) fn documents(_: &ArmaInstallation) -> Vec<PathBuf> {
 
 #[cfg(windows)]
 pub(crate) fn documents_windows() -> Vec<PathBuf> {
-    use std::os::windows::process::CommandExt;
-    // OneDrive and users can move Documents; Windows keeps the place here.
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders";
-    let moved = std::process::Command::new("reg.exe")
-        .args(["query", key, "/v", "Personal"])
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()
-        .and_then(|output| {
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            let (_, folder) = text.split_once("REG_SZ")?;
-            Some(PathBuf::from(folder.trim()))
-        });
-    let usual = std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join("Documents"));
-    moved.into_iter().chain(usual).collect()
+    let mut folders = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        if !folders
+            .iter()
+            .any(|existing: &PathBuf| existing.to_string_lossy().to_ascii_lowercase() == key)
+        {
+            folders.push(path);
+        }
+    };
+
+    // Authoritative Windows Known Folder (handles OneDrive Known Folder Move,
+    // custom Documents locations, and non-ASCII usernames without spawning reg.exe).
+    if let Some(known) = windows_known_documents() {
+        push_unique(known);
+    }
+    // Also check OneDrive environment roots in case profiles exist there or
+    // OneDrive redirection was toggled after Arma 3 was first launched.
+    for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+        if let Some(root) = std::env::var_os(var) {
+            push_unique(Path::new(&root).join("Documents"));
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        push_unique(Path::new(&home).join("Documents"));
+    }
+    folders
+}
+
+#[cfg(windows)]
+fn windows_known_documents() -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    // FOLDERID_Documents: {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+    const FOLDERID_DOCUMENTS: Guid = Guid {
+        data1: 0xFDD3_9AD0,
+        data2: 0x238F,
+        data3: 0x46AF,
+        data4: [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7],
+    };
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const Guid,
+            dw_flags: u32,
+            h_token: *mut core::ffi::c_void,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *mut core::ffi::c_void);
+    }
+
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: FOLDERID_DOCUMENTS is a valid static GUID, null token queries
+    // the current user, and `raw` is freed via CoTaskMemFree whenever non-null.
+    let hr =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_DOCUMENTS, 0, std::ptr::null_mut(), &mut raw) };
+    if raw.is_null() {
+        return None;
+    }
+    let path = if hr >= 0 {
+        let mut len = 0usize;
+        // SAFETY: SHGetKnownFolderPath returns a NUL-terminated UTF-16 string.
+        unsafe {
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(raw, len);
+            Some(PathBuf::from(OsString::from_wide(slice)))
+        }
+    } else {
+        None
+    };
+    // SAFETY: `raw` was allocated by SHGetKnownFolderPath with CoTaskMemAlloc.
+    unsafe { CoTaskMemFree(raw.cast()) };
+    path
 }
 
 #[cfg(not(windows))]

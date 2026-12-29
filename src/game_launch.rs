@@ -366,10 +366,15 @@ fn launch_mod_path(path: &std::path::Path) -> String {
 
 #[cfg(any(windows, test))]
 pub(crate) fn clean_windows_path(path: &str) -> String {
-    if let Some(network) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{}", network.replace('/', r"\"))
+    let normalized = path.replace('/', r"\");
+    if let Some(rest) = normalized.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+            format!(r"\\{}", &rest[4..])
+        } else {
+            rest.to_owned()
+        }
     } else {
-        path.trim_start_matches(r"\\?\").replace('/', r"\")
+        normalized
     }
 }
 
@@ -604,6 +609,10 @@ mod argument_tests {
         assert_eq!(
             clean_windows_path(r"\\?\UNC\server/share\!LT_MODS\@mod"),
             r"\\server\share\!LT_MODS\@mod"
+        );
+        assert_eq!(
+            clean_windows_path(r"\\?\unc\server/share\!something\@ace"),
+            r"\\server\share\!something\@ace"
         );
     }
 

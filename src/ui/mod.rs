@@ -616,6 +616,7 @@ impl App {
                             self.missions = scan.missions;
                             self.catalog_version += 1;
                             self.relink_addons();
+                            self.invalidate_command_preview();
                         }
                         Err(error) => self.report(Err(error)),
                     }
