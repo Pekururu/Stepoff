@@ -1473,7 +1473,10 @@ mod tests {
             .unwrap();
         assert!(plan_clean.operations.is_empty());
         assert_eq!(plan_clean.extra_files.len(), 1);
-        assert_eq!(plan_clean.extra_files[0].relative_path, "@core/stale.txt");
+        assert_eq!(
+            Path::new(&plan_clean.extra_files[0].relative_path),
+            Path::new("@core/stale.txt")
+        );
 
         // 3. Grow `config.cpp` inside the PBO, shifting the entire 120 KB `tex.paa`
         //    by +28 bytes; Swifty delta patching must reuse the 120 KB locally!
