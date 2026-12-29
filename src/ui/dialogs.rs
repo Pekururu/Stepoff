@@ -9,11 +9,12 @@ use super::{
     addons::{DLC_FOLDER, folder_keys},
     import::Import,
     kit::{self, Font, rect},
-    look::LookForm,
     new_id,
     presets::Missing,
     profiles::ProfileForm,
-    server_label, trail,
+    server_label,
+    settings::{SettingsForm, SettingsTab},
+    trail,
     welcome::side_title,
 };
 use crate::{
@@ -33,7 +34,7 @@ pub(super) enum Dialog {
     Confirm(Confirm),
     News,
     Import(Import),
-    Look(LookForm),
+    Settings(SettingsForm),
 }
 
 #[derive(Default)]
@@ -94,9 +95,11 @@ pub(super) struct Palette {
 #[derive(Clone)]
 enum Jump {
     Screen(Screen),
+    Settings(SettingsTab),
     Addon(String),
     Group(String),
     Server(String),
+    Mission(String),
 }
 
 pub(super) struct Launch {
@@ -138,7 +141,7 @@ impl App {
                 Dialog::Confirm(confirm) => self.confirm_dialog(ctx, confirm),
                 Dialog::News => self.news_dialog(ctx),
                 Dialog::Import(import) => self.import_dialog(ctx, import),
-                Dialog::Look(form) => self.look_dialog(ctx, form),
+                Dialog::Settings(form) => self.settings_dialog(ctx, form),
             };
             // An action inside the dialog may have opened the next one.
             if self.dialog.is_none() {
@@ -570,9 +573,45 @@ impl App {
                 )
             })
             .collect::<Vec<_>>();
+        let settings_entries = [
+            (
+                SettingsTab::General,
+                "Settings",
+                "General app behavior, Look & Feel, and language",
+            ),
+            (
+                SettingsTab::LookAndFeel,
+                "Look & Feel",
+                "Color palettes, custom colors, and TeamSpeak theme",
+            ),
+            (
+                SettingsTab::Language,
+                "Language",
+                "Display language and future translations",
+            ),
+        ];
         if query.is_empty() {
+            found.push((
+                Jump::Settings(SettingsTab::General),
+                "settings",
+                "Settings".into(),
+                "General app behavior, Look & Feel, and language".into(),
+            ));
             return found;
         }
+        found.extend(
+            settings_entries
+                .into_iter()
+                .filter(|(_, label, description)| hit(label) || hit(description))
+                .map(|(tab, label, description)| {
+                    (
+                        Jump::Settings(tab),
+                        "settings",
+                        label.to_owned(),
+                        description.to_owned(),
+                    )
+                }),
+        );
         found.extend(
             self.groups
                 .iter()
@@ -601,6 +640,24 @@ impl App {
                         "server",
                         server.name.clone(),
                         format!("Select server · {}", server_label(server)),
+                    )
+                }),
+        );
+        found.extend(
+            self.missions
+                .iter()
+                .filter(|mission| {
+                    hit(&mission.name)
+                        || mission.terrain.as_deref().is_some_and(hit)
+                        || mission.folder.as_deref().is_some_and(hit)
+                })
+                .take(30)
+                .map(|mission| {
+                    (
+                        Jump::Mission(mission.path_string()),
+                        "play",
+                        mission.name.clone(),
+                        format!("Eden Editor · {}", mission.menu_label()),
                     )
                 }),
         );
@@ -760,6 +817,7 @@ impl App {
         };
         match jump {
             Jump::Screen(screen) => self.screen = screen,
+            Jump::Settings(tab) => self.open_settings(tab),
             Jump::Addon(id) => {
                 self.screen = Screen::Addons;
                 if let Some(addon) = self.addon(&id) {
@@ -777,6 +835,9 @@ impl App {
             Jump::Server(id) => {
                 self.screen = Screen::Online;
                 self.select_server(Some(id));
+            }
+            Jump::Mission(path) => {
+                self.select_mission(Some(path));
             }
         }
         None
@@ -811,9 +872,7 @@ impl App {
                     Some(Ok(())) => "Arma 3 is starting",
                     Some(Err(_)) => "Arma 3 did not start",
                 },
-                &self
-                    .server()
-                    .map_or_else(|| "To the main menu".into(), server_label),
+                &self.launch_target_subtitle(),
             );
             if let Some(Err(error)) = &launch.result {
                 let message = Rect::from_min_max(

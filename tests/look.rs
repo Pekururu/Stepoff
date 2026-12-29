@@ -1,4 +1,5 @@
-//! Choosing a palette, and making one.
+//! Look & Feel inside the Settings modal: palettes, custom colours, live preview,
+//! Cancel revert, and Save persistence.
 mod common;
 
 use common::{click, settle, shot, start};
@@ -12,16 +13,22 @@ fn shows_colours_at_once_and_keeps_them_with_save() {
     let mut app = start();
     click(&mut app, "Skip");
 
-    let open = |app: &mut _| {
-        click(app, "Tools");
-        click(app, "Look and Feel");
+    // "Look and Feel" is removed from Tools; Settings lives in the top bar.
+    click(&mut app, "Tools");
+    assert!(app.query_by_label("Look and Feel").is_none());
+    app.key_press(Key::Escape);
+    settle(&mut app);
+
+    let open_look = |app: &mut _| {
+        click(app, "Settings");
+        click(app, "Look & Feel");
     };
     let pixel = |app: &mut egui_kittest::Harness<stepoff::ui::App>| {
         app.render().unwrap().get_pixel(3, 855).0[..3].to_vec()
     };
     let amber = pixel(&mut app);
 
-    open(&mut app);
+    open_look(&mut app);
     shot(&mut app, "look-amber");
     for name in ["Olive", "Mono", "Violet", "Steel"] {
         click(&mut app, name);
@@ -31,7 +38,7 @@ fn shows_colours_at_once_and_keeps_them_with_save() {
     assert_eq!(pixel(&mut app), amber, "cancelled");
     assert!(!settings.join("look.toml").exists());
 
-    open(&mut app);
+    open_look(&mut app);
     click(&mut app, "Steel");
     click(&mut app, "Accent");
     app.get_by_label("Red").focus();

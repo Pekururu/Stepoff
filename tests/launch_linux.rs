@@ -53,6 +53,7 @@ fn saved_config_and_proton_launch() {
         let launch = game_launch::launch(
             addons,
             selection.selected_server_id,
+            selection.selected_mission,
             selection.player_profile,
             |_| {},
         )

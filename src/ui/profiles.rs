@@ -64,6 +64,7 @@ impl App {
                 self.selection = selection;
                 self.profiles = profiles;
                 self.invalidate_command_preview();
+                self.refresh_missions();
                 self.report(Ok(format!("Using profile {}", target.name)));
             }
             Err(error) => {
@@ -116,21 +117,27 @@ impl App {
             let mut selection = self.selection.clone();
             selection.player_profile = form.player;
             self.save_selection(selection);
+            self.refresh_missions();
         }
     }
 
     fn profile_summary(&self, profile: &LauncherProfile) -> String {
         let selection = &profile.selection;
-        let server = selection
-            .selected_server_id
-            .as_ref()
-            .and_then(|id| {
-                let servers = &self.options.settings.servers;
-                servers.iter().find(|server| server.id == *id)
-            })
-            .map_or("No server", |server| &server.name);
+        let target = if let Some(server) = selection.selected_server_id.as_ref().and_then(|id| {
+            self.options
+                .settings
+                .servers
+                .iter()
+                .find(|server| server.id == *id)
+        }) {
+            server.name.clone()
+        } else if let Some(mission) = selection.selected_mission.as_deref() {
+            crate::missions::label_from_path(std::path::Path::new(mission))
+        } else {
+            "Main menu".into()
+        };
         format!(
-            "{}  ·  {server}  ·  Player: {}",
+            "{}  ·  {target}  ·  Player: {}",
             kit::count(selection.modline(&self.groups).len(), "addon"),
             selection.player_profile.as_deref().unwrap_or("Default"),
         )
@@ -145,7 +152,7 @@ impl App {
             kit::text(
                 ui,
                 rect(area.left() + 24.0, y - 12.0, area.width() - 48.0, 18.0),
-                "Each keeps its own groups, server, player profile and startup options.",
+                "Each keeps its own groups, launch target, player profile and startup options.",
                 Font::Regular.id(11.5),
                 kit::colors().muted,
                 Align::Min,

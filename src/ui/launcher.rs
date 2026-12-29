@@ -93,33 +93,6 @@ const FLAGS: [Flag; 14] = [
     ),
 ];
 
-const BEHAVIOR: &[Flag] = &[
-    (
-        "Close Stepoff on launch",
-        "",
-        |s| s.close_on_launch,
-        |s| &mut s.close_on_launch,
-    ),
-    (
-        "Auto-check repos on startup",
-        "",
-        |s| s.check_repositories_on_start,
-        |s| &mut s.check_repositories_on_start,
-    ),
-    (
-        "Check for Stepoff updates",
-        "",
-        |s| s.check_for_updates,
-        |s| &mut s.check_for_updates,
-    ),
-    (
-        "Start TeamSpeak with Arma",
-        "",
-        |s| s.launch_teamspeak_with_arma,
-        |s| &mut s.launch_teamspeak_with_arma,
-    ),
-];
-
 impl App {
     pub(super) fn launcher_options_screen(&mut self, ui: &mut Ui, body: Rect) {
         let (left, right) = panes(body);
@@ -178,14 +151,8 @@ impl App {
             Align::Min,
         );
 
-        kit::subheading(ui, rect(left, top + 166.0, 300.0, 18.0), "RUN PARAMETERS");
-        self.flags(ui, &FLAGS, pane, top + 192.0, 42.0);
-        kit::subheading(
-            ui,
-            rect(left, top + 494.0, 300.0, 18.0),
-            "LAUNCHER BEHAVIOR",
-        );
-        self.flags(ui, BEHAVIOR, pane, top + 516.0, 34.0);
+        kit::subheading(ui, rect(left, top + 162.0, 300.0, 18.0), "RUN PARAMETERS");
+        self.flags(ui, &FLAGS, pane, top + 188.0, 44.0);
         let note = rect(left + 30.0, pane.bottom() - 44.0, pane.width() - 70.0, 32.0);
         kit::dot(
             ui,

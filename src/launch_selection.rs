@@ -14,6 +14,10 @@ pub struct LaunchSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_addon_group_id: Option<String>,
     pub selected_server_id: Option<String>,
+    /// Local `mission.sqm` path to open directly in Eden Editor (mutually exclusive
+    /// with `selected_server_id`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_mission: Option<String>,
     pub player_profile: Option<String>,
     pub active_group_ids: Vec<String>,
     /// The DLC switches of 0.2.2 and older. Accepted so that those settings still
@@ -195,6 +199,13 @@ fn validate(selection: &LaunchSelection) -> Result<(), String> {
         {
             return Err(format!("invalid saved launch bar {label} selection"));
         }
+    }
+    if let Some(mission) = &selection.selected_mission
+        && (mission.is_empty()
+            || mission.chars().count() > 1024
+            || mission.chars().any(char::is_control))
+    {
+        return Err("invalid saved launch bar mission selection".into());
     }
     Ok(())
 }

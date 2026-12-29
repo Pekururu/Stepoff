@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-#[cfg(target_os = "linux")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -55,6 +53,7 @@ pub enum LaunchStep {
 pub fn launch(
     addons: Vec<LaunchAddonInput>,
     selected_server_id: Option<String>,
+    selected_mission: Option<String>,
     player_profile: Option<String>,
     on_step: impl Fn(LaunchStep),
 ) -> Result<ProcessLaunchResult, String> {
@@ -114,10 +113,29 @@ pub fn launch(
         }
     }
 
+    let mission_arg = if selected_server_id.is_none()
+        && let Some(mission) = selected_mission.as_deref()
+    {
+        let canonical = validate_mission_file(Path::new(mission))?;
+        #[cfg(target_os = "linux")]
+        if !canonical.starts_with(installation.prefix_directory.join("pfx/drive_c"))
+            && let Some(parent) = canonical.parent()
+        {
+            mod_paths.push(parent.to_path_buf());
+        }
+        Some(launch_mission_path(
+            &canonical,
+            Some(&installation.prefix_directory),
+        ))
+    } else {
+        None
+    };
+
     let arguments = launch_arguments(
         &settings,
         &ordered,
         selected_server_id.as_deref(),
+        mission_arg.as_deref(),
         player_profile.as_deref(),
         false,
     )?;
@@ -201,6 +219,7 @@ fn launch_arguments(
     settings: &crate::launcher_options::LauncherSettings,
     ordered: &[String],
     selected_server_id: Option<&str>,
+    selected_mission: Option<&str>,
     player_profile: Option<&str>,
     hide_password: bool,
 ) -> Result<Vec<String>, String> {
@@ -243,6 +262,13 @@ fn launch_arguments(
     if !ordered.is_empty() {
         arguments.push(format!("-mod={}", ordered.join(";")));
     }
+    // Arma 3 opens a local mission directly in the Eden Editor when its
+    // `mission.sqm` path is passed as a positional startup argument.
+    if selected_server_id.is_none()
+        && let Some(mission) = selected_mission.filter(|value| !value.is_empty())
+    {
+        arguments.push(mission.to_owned());
+    }
     Ok(arguments)
 }
 
@@ -258,10 +284,20 @@ pub fn command_preview(
             LaunchAddonKind::Dlc => addon.value.clone(),
         })
         .collect::<Vec<_>>();
+    let prefix = view.environment.prefix_directory.as_deref().map(Path::new);
+    let mission_arg = if selection.selected_server_id.is_none() {
+        selection
+            .selected_mission
+            .as_deref()
+            .map(|path| launch_mission_path(Path::new(path), prefix))
+    } else {
+        None
+    };
     let args = launch_arguments(
         &view.settings,
         &ordered,
         selection.selected_server_id.as_deref(),
+        mission_arg.as_deref(),
         selection.player_profile.as_deref(),
         true,
     )?;
@@ -284,6 +320,38 @@ pub fn command_preview(
         executable.as_deref(),
         &args,
     ))
+}
+
+fn validate_mission_file(path: &Path) -> Result<PathBuf, String> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|_| format!("mission file is missing: {}", path.display()))?;
+    if !canonical.is_file()
+        || !canonical
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("mission.sqm"))
+    {
+        return Err(format!(
+            "selected launch target is not a mission.sqm file: {}",
+            path.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+#[cfg(target_os = "linux")]
+fn launch_mission_path(path: &Path, prefix_directory: Option<&Path>) -> String {
+    if let Some(prefix) = prefix_directory {
+        let drive_c = prefix.join("pfx/drive_c");
+        if let Ok(relative) = path.strip_prefix(&drive_c) {
+            return format!("C:\\{}", relative.to_string_lossy().replace('/', "\\"));
+        }
+    }
+    wine_path(path)
+}
+
+#[cfg(windows)]
+fn launch_mission_path(path: &Path, _prefix_directory: Option<&Path>) -> String {
+    clean_windows_path(&path.to_string_lossy())
 }
 
 #[cfg(target_os = "linux")]
@@ -465,7 +533,7 @@ mod argument_tests {
             battleye: true,
             ..Default::default()
         };
-        let arguments = launch_arguments(&settings, &[], None, None, false).unwrap();
+        let arguments = launch_arguments(&settings, &[], None, None, None, false).unwrap();
         assert_eq!(
             arguments.starts_with(&["2".into(), "1".into()]),
             cfg!(windows)
@@ -491,6 +559,7 @@ mod argument_tests {
             &settings,
             &ordered,
             Some("training"),
+            None,
             Some("Test Pilot"),
             true,
         )
@@ -500,6 +569,26 @@ mod argument_tests {
         assert!(preview.iter().any(|arg| arg == "-mod=@alpha;@bravo"));
         assert!(preview.iter().any(|arg| arg == "-password=••••"));
         assert!(!preview.iter().any(|arg| arg.contains("fixture-secret")));
+    }
+
+    #[test]
+    fn mission_target_appends_mission_sqm_when_no_server_is_selected() {
+        let settings = LauncherSettings::default();
+        let ordered = vec!["@alpha".into()];
+        let args = launch_arguments(
+            &settings,
+            &ordered,
+            None,
+            Some(r"C:\Users\Pilot\Documents\Arma 3\missions\Op.Altis\mission.sqm"),
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some(r"C:\Users\Pilot\Documents\Arma 3\missions\Op.Altis\mission.sqm")
+        );
+        assert!(!args.iter().any(|arg| arg.starts_with("-connect=")));
     }
 
     #[test]
@@ -551,13 +640,30 @@ mod argument_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::wine_path;
+    use super::{launch_mission_path, wine_path};
     use std::path::Path;
     #[test]
     fn translates_linux_paths_for_proton() {
         assert_eq!(
             wine_path(Path::new("/mnt/Games/Arma 3/@CBA_A3")),
             "Z:\\mnt\\Games\\Arma 3\\@CBA_A3"
+        );
+        let prefix = Path::new("/steam/steamapps/compatdata/107410");
+        assert_eq!(
+            launch_mission_path(
+                Path::new(
+                    "/steam/steamapps/compatdata/107410/pfx/drive_c/users/steamuser/Documents/Arma 3/missions/Op.Altis/mission.sqm"
+                ),
+                Some(prefix)
+            ),
+            r"C:\users\steamuser\Documents\Arma 3\missions\Op.Altis\mission.sqm"
+        );
+        assert_eq!(
+            launch_mission_path(
+                Path::new("/home/user/missions/Op.Altis/mission.sqm"),
+                Some(prefix)
+            ),
+            r"Z:\home\user\missions\Op.Altis\mission.sqm"
         );
     }
 }
