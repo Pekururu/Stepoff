@@ -2,7 +2,11 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Align, CursorIcon, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2};
+use eframe::egui::{
+    self, Align, Color32, CursorIcon, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2,
+};
+
+const ONLINE_GREEN: Color32 = Color32::from_rgb(76, 196, 114);
 
 use super::{
     App,
@@ -119,10 +123,33 @@ impl App {
             None,
             true,
         );
+        let total = self.options.settings.servers.len();
+        let mut online_count = 0usize;
+        let mut offline_count = 0usize;
+        let mut checking_count = 0usize;
+        for server in &self.options.settings.servers {
+            match self.online.statuses.get(&key(server)) {
+                Some(Some(Ok(_))) => online_count += 1,
+                Some(Some(Err(_))) => offline_count += 1,
+                _ => checking_count += 1,
+            }
+        }
+        let header_caption = if total == 0 {
+            kit::count(0, "server")
+        } else if checking_count > 0 {
+            format!("{}  ·  Checking…", kit::count(total, "server"))
+        } else {
+            format!(
+                "{}  ·  {} online  ·  {} offline",
+                kit::count(total, "server"),
+                online_count,
+                offline_count
+            )
+        };
         kit::caption(
             ui,
-            rect(182.0, top, 260.0, 36.0),
-            &kit::count(self.options.settings.servers.len(), "server"),
+            rect(182.0, top, 320.0, 36.0),
+            &header_caption,
             Align::Min,
         );
         let selected = self
@@ -232,12 +259,33 @@ impl App {
             rect(
                 left + 24.0,
                 details.top() + 1.0,
-                details.width() - 60.0,
+                details.width() - 220.0,
                 44.0,
             ),
             &title,
         );
         let Some(server) = selected else { return };
+        let (badge_label, badge_color) = match self.online.statuses.get(&key(&server)) {
+            Some(Some(Ok(st))) => (format!("ONLINE  ·  {} ms", st.ping), ONLINE_GREEN),
+            Some(Some(Err(_))) => ("OFFLINE".to_owned(), kit::colors().danger),
+            _ => ("CHECKING…".to_owned(), kit::colors().muted),
+        };
+        let badge_area = rect(details.right() - 184.0, details.top() + 1.0, 164.0, 44.0);
+        let badge_w = kit::tracked(
+            ui,
+            badge_area,
+            &badge_label,
+            Font::Semi.id(11.0),
+            badge_color,
+            Align::Max,
+            0.5,
+        );
+        kit::dot(
+            ui,
+            pos2(badge_area.right() - badge_w - 11.0, badge_area.center().y),
+            7.0,
+            badge_color,
+        );
         let server_key = key(&server);
         if !self.online.players.contains_key(&server_key) {
             self.online.players.insert(server_key.clone(), None);
@@ -436,18 +484,20 @@ impl App {
             (
                 Rect::from_min_max(
                     pos2(row.left() + 34.0, row.top()),
-                    pos2(row.right() - 770.0, row.bottom()),
+                    pos2(row.right() - 848.0, row.bottom()),
                 ),
-                from_right(510.0, 180.0),
-                from_right(700.0, 60.0),
-                [from_right(770.0, 80.0), from_right(860.0, 80.0)],
-                from_right(960.0, 90.0),
+                from_right(420.0, 174.0),
+                from_right(602.0, 54.0),
+                from_right(664.0, 92.0),
+                [from_right(764.0, 74.0), from_right(846.0, 72.0)],
+                from_right(926.0, 72.0),
             )
         };
-        let (name, address, port, [ping, players], access) = columns(header);
+        let (name, address, port, status_col, [ping, players], access) = columns(header);
         kit::column(ui, name, "SERVER NAME", Align::Min);
         kit::column(ui, address, "IP ADDRESS", Align::Min);
         kit::column(ui, port, "PORT", Align::Min);
+        kit::column(ui, status_col, "STATUS", Align::Min);
         kit::column(ui, ping, "PING", Align::Min);
         kit::column(ui, players, "PLAYERS", Align::Min);
         kit::column(ui, access, "ACCESS", Align::Min);
@@ -522,7 +572,7 @@ impl App {
                         drop_slot = Some((servers.len(), row.bottom()));
                     }
                 }
-                let (name, address, port, [ping, players], access) = columns(row);
+                let (name, address, port, status_col, [ping, players], access) = columns(row);
                 kit::text(
                     ui,
                     name,
@@ -547,17 +597,78 @@ impl App {
                     kit::colors().muted,
                     Align::Min,
                 );
-                let (delay, count, color) = match self.online.statuses.get(&key(server)) {
-                    Some(Some(Ok(status))) => (
-                        format!("{} ms", status.ping),
-                        format!("{}/{}", status.players, status.max_players),
-                        kit::colors().text,
+                let (state_text, state_color, state_tip, delay, count, metric_color) =
+                    match self.online.statuses.get(&key(server)) {
+                        Some(Some(Ok(status))) => (
+                            "Online",
+                            ONLINE_GREEN,
+                            format!(
+                                "Online · {} ms · {}/{} players{}",
+                                status.ping,
+                                status.players,
+                                status.max_players,
+                                if status.map.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" · {}", status.map)
+                                }
+                            ),
+                            format!("{} ms", status.ping),
+                            format!("{}/{}", status.players, status.max_players),
+                            kit::colors().text,
+                        ),
+                        Some(Some(Err(error))) => (
+                            "Offline",
+                            kit::colors().danger,
+                            format!(
+                                "Offline ({error} on query port {})",
+                                server.port.saturating_add(1)
+                            ),
+                            "—".into(),
+                            "—".into(),
+                            kit::colors().muted,
+                        ),
+                        _ => (
+                            "Checking…",
+                            kit::colors().muted,
+                            "Querying server…".into(),
+                            "…".into(),
+                            "…".into(),
+                            kit::colors().muted,
+                        ),
+                    };
+                kit::dot(
+                    ui,
+                    pos2(status_col.left() + 4.0, status_col.center().y),
+                    7.0,
+                    state_color,
+                );
+                kit::text(
+                    ui,
+                    Rect::from_min_max(
+                        pos2(status_col.left() + 14.0, status_col.top()),
+                        status_col.max,
                     ),
-                    Some(Some(Err(error))) => (error.clone(), "—".into(), kit::colors().muted),
-                    _ => ("…".into(), "…".into(), kit::colors().muted),
-                };
+                    state_text,
+                    Font::Semi.id(11.5),
+                    state_color,
+                    Align::Min,
+                );
+                ui.interact(
+                    status_col,
+                    ui.id().with(("status-tip", &server.id)),
+                    Sense::hover(),
+                )
+                .on_hover_text(state_tip);
                 for (place, value) in [(ping, &delay), (players, &count)] {
-                    kit::text(ui, place, value, Font::Medium.id(11.5), color, Align::Min);
+                    kit::text(
+                        ui,
+                        place,
+                        value,
+                        Font::Medium.id(11.5),
+                        metric_color,
+                        Align::Min,
+                    );
                 }
                 if server.password.is_some() {
                     kit::icon(
