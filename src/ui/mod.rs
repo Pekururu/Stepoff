@@ -1,6 +1,7 @@
 mod addons;
 mod dialogs;
 mod external_apps;
+mod flags;
 mod import;
 mod kit;
 mod launcher;

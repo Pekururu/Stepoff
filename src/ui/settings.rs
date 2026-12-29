@@ -75,7 +75,7 @@ impl App {
         let mut ts3_action: Option<bool> = None;
         let mut open_languages_dir = false;
 
-        let closed = kit::modal(ctx, "settings", vec2(640.0, 648.0), |ui, area| {
+        let closed = kit::modal(ctx, "settings", vec2(660.0, 668.0), |ui, area| {
             let y = title_row(ui, area, "Settings");
             let mut x = area.left() + 24.0;
             for (tab, label, width) in SettingsTab::ALL {
@@ -234,7 +234,7 @@ fn general_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
         ),
         (
             "Store passwords in OS keyring",
-            "Use Windows Credential Manager or Linux Secret Service when available (falls back to local config otherwise).",
+            "Use Windows Credential Manager or Linux Secret Service (falls back to local config).",
             |f| f.use_keyring,
             |f| &mut f.use_keyring,
         ),
@@ -286,7 +286,8 @@ fn general_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) {
         );
     }
 
-    let note = rect(left + 16.0, top + 318.0, width - 16.0, 24.0);
+    let note_y = top + ITEMS.len() as f32 * 56.0 + 10.0;
+    let note = rect(left + 16.0, note_y, width - 16.0, 24.0);
     kit::dot(
         ui,
         pos2(left + 5.0, note.center().y),
@@ -367,38 +368,125 @@ fn language_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> b
     let left = area.left() + 24.0;
     let width = area.width() - 48.0;
 
+    let heading_rect = rect(left, top, width, 18.0);
+    let heading = ui.interact(
+        heading_rect,
+        ui.id().with("display-language-heading"),
+        egui::Sense::hover(),
+    );
+    heading.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Display language")
+    });
     kit::text(
         ui,
-        rect(left, top, width, 18.0),
+        heading_rect,
         "Display language",
         Font::Medium.id(12.0),
         kit::colors().secondary,
         Align::Min,
     );
+
     let options = crate::i18n::available_languages();
-    let labels: Vec<String> = options.iter().map(|opt| opt.label.clone()).collect();
-    let selected_label = options
-        .iter()
-        .find(|opt| opt.code.eq_ignore_ascii_case(&form.language))
-        .map(|opt| opt.label.clone())
-        .unwrap_or_else(|| "English (Default)".into());
-    if let Some(index) = kit::select(
-        ui,
-        rect(left, top + 24.0, 280.0, 36.0),
-        "Display language",
-        &selected_label,
-        None,
-        &labels,
-    ) && let Some(opt) = options.get(index)
-    {
-        form.language = opt.code.clone();
+    const COLS: usize = 4;
+    const GAP: f32 = 8.0;
+    const CARD_H: f32 = 48.0;
+    let grid_height = 4.0 * (CARD_H + GAP);
+    let grid_rect = rect(left, top + 24.0, width, grid_height);
+
+    kit::scroll(ui, grid_rect, "language-flag-grid", |ui| {
+        for chunk in options.chunks(COLS) {
+            let (row_rect, _) = kit::row(ui, CARD_H + GAP, egui::Sense::hover());
+            let card_w = (row_rect.width() - GAP * (COLS as f32 - 1.0)) / COLS as f32;
+            for (col, opt) in chunk.iter().enumerate() {
+                let card = rect(
+                    row_rect.left() + col as f32 * (card_w + GAP),
+                    row_rect.top(),
+                    card_w,
+                    CARD_H,
+                );
+                let active = opt.code.eq_ignore_ascii_case(&form.language);
+                let response = ui.interact(
+                    card,
+                    ui.id().with(("lang-card", &opt.code)),
+                    egui::Sense::click(),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, opt.label())
+                });
+                let hovered = response.hovered();
+                let colors = kit::colors();
+                let fill = if active || hovered {
+                    colors.input
+                } else {
+                    colors.surface
+                };
+                kit::fill(ui, card, fill);
+                let stroke = if active {
+                    Stroke::new(1.5_f32, colors.accent)
+                } else if hovered {
+                    Stroke::new(1.0_f32, colors.muted)
+                } else {
+                    Stroke::new(1.0_f32, colors.border)
+                };
+                ui.painter().rect_stroke(
+                    card,
+                    egui::CornerRadius::same(2),
+                    stroke,
+                    StrokeKind::Inside,
+                );
+
+                let flag_rect = rect(card.left() + 9.0, card.center().y - 11.0, 32.0, 22.0);
+                super::flags::paint(ui, flag_rect, &opt.code);
+
+                let text_left = flag_rect.right() + 8.0;
+                let text_w = (card.right() - text_left - 6.0).max(20.0);
+                kit::text(
+                    ui,
+                    rect(text_left, card.top() + 8.0, text_w, 16.0),
+                    &opt.native_name,
+                    Font::Medium.id(11.5),
+                    if active {
+                        colors.text
+                    } else {
+                        colors.secondary
+                    },
+                    Align::Min,
+                );
+                kit::text(
+                    ui,
+                    rect(text_left, card.top() + 25.0, text_w, 14.0),
+                    &opt.english_name,
+                    Font::Regular.id(10.0),
+                    colors.muted,
+                    Align::Min,
+                );
+
+                if response.clicked() {
+                    form.language = opt.code.clone();
+                }
+                response.on_hover_text(opt.label());
+            }
+        }
+    });
+
+    let mut card_top = grid_rect.bottom() + 10.0;
+    if crate::i18n::is_cjk(&form.language) && !kit::has_cjk_fallback() {
+        kit::text(
+            ui,
+            rect(left, card_top, width, 18.0),
+            "No system CJK font found — install Noto Sans CJK for Chinese/Japanese/Korean glyphs.",
+            Font::Regular.id(11.0),
+            kit::colors().danger,
+            Align::Min,
+        );
+        card_top += 22.0;
     }
 
-    let card = rect(left, top + 80.0, width, 124.0);
+    let card = rect(left, card_top, width, 114.0);
     kit::fill(ui, card, kit::colors().input);
     kit::text(
         ui,
-        rect(card.left() + 16.0, card.top() + 14.0, width - 32.0, 18.0),
+        rect(card.left() + 16.0, card.top() + 12.0, width - 32.0, 18.0),
         "Custom translation packs",
         Font::Semi.id(12.5),
         kit::colors().text,
@@ -406,14 +494,14 @@ fn language_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> b
     );
     kit::paragraph(
         ui,
-        rect(card.left() + 16.0, card.top() + 38.0, width - 32.0, 38.0),
+        rect(card.left() + 16.0, card.top() + 34.0, width - 32.0, 36.0),
         "Drop a .toml file into your Stepoff languages folder to add or override translations. Untranslated labels fall back to English.",
         kit::colors().secondary,
     );
     if kit::button("Export template")
         .show(
             ui,
-            rect(card.left() + 16.0, card.bottom() - 42.0, 136.0, 30.0),
+            rect(card.left() + 16.0, card.bottom() - 40.0, 136.0, 30.0),
         )
         .clicked()
     {
@@ -425,7 +513,7 @@ fn language_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> b
     let open_dir = kit::button("Open languages folder")
         .show(
             ui,
-            rect(card.left() + 162.0, card.bottom() - 42.0, 168.0, 30.0),
+            rect(card.left() + 162.0, card.bottom() - 40.0, 168.0, 30.0),
         )
         .clicked();
     if let Some(notice) = &form.language_notice {
@@ -435,7 +523,7 @@ fn language_tab(ui: &mut Ui, area: Rect, top: f32, form: &mut SettingsForm) -> b
         };
         kit::text(
             ui,
-            rect(left, card.bottom() + 10.0, width, 20.0),
+            rect(left, card.bottom() + 8.0, width, 20.0),
             text,
             Font::Regular.id(11.5),
             color,
