@@ -3,7 +3,7 @@ name = "stepoff"
 version = "0.8.2"
 description = "A native Arma 3 launcher and addon manager"
 authors = ["Stepoff contributors"]
-license = "GPL-3.0-only"
+license = "AGPL-3.0-only"
 edition = "2024"
 
 [dependencies]

@@ -95,4 +95,4 @@ Found a problem, missing a feature or have a suggestion? [Open an issue](https:/
 
 ## License
 
-[GNU General Public License v3.0](LICENSE). Stepoff is not affiliated with Bohemia Interactive or Arma3Sync.
+[GNU Affero General Public License v3.0](LICENSE). Stepoff is not affiliated with Bohemia Interactive or Arma3Sync.
