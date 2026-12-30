@@ -507,7 +507,7 @@ impl App {
         let help = if installed {
             "TeamSpeak 3 detected. Manage TFAR, ACRE2, and TRE plugins below, or install the Stepoff Companion Theme."
         } else {
-            "TeamSpeak 3 was not found in Program Files or %APPDATA%\\TS3Client. Install TeamSpeak 3 (64-bit) to manage radio plugins and the Companion Theme."
+            "TeamSpeak 3 was not found. Install TeamSpeak 3 (64-bit) to manage radio plugins and the Companion Theme."
         };
 
         kit::paragraph(

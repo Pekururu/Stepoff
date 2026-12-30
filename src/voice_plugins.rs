@@ -134,7 +134,8 @@ fn matches_live_proc(status: &str, cmdline: &[u8], expected: &[&str]) -> bool {
     is_live && matches_argv0(cmdline, expected)
 }
 
-/// Locates the native Windows TeamSpeak 3 executable when installed.
+/// Locates the native Windows TeamSpeak 3 executable when installed: in the
+/// default folders, or else wherever the registry says it is.
 #[cfg(windows)]
 pub fn windows_teamspeak_exe() -> Option<PathBuf> {
     ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
@@ -148,6 +149,114 @@ pub fn windows_teamspeak_exe() -> Option<PathBuf> {
                 .map(|exe| folder.join(exe))
                 .find(|path| path.is_file())
         })
+        .or_else(|| {
+            registry_values()
+                .iter()
+                .find_map(|value| teamspeak_exe_from(value))
+        })
+}
+
+/// The TeamSpeak 3 executable a registry value points to. The value is the
+/// install folder, or a program in it, maybe in quotes and with arguments.
+#[cfg(any(windows, test))]
+fn teamspeak_exe_from(value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or(value);
+    let lower = value.to_ascii_lowercase();
+    let named = TS3_EXECUTABLES.iter().find_map(|exe| {
+        let end = lower.find(exe)? + exe.len();
+        Some(PathBuf::from(&value[..end]))
+    });
+    let path = Path::new(value);
+    named
+        .into_iter()
+        .chain(
+            [Some(path), path.parent()]
+                .into_iter()
+                .flatten()
+                .flat_map(|folder| TS3_EXECUTABLES.iter().map(|exe| folder.join(exe))),
+        )
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
+/// Registry values that can tell where TeamSpeak 3 is: what its installer wrote,
+/// and the program that opens `ts3server://` links.
+#[cfg(windows)]
+fn registry_values() -> Vec<String> {
+    const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const INSTALL: &str = r"SOFTWARE\TeamSpeak 3 Client";
+    const UNINSTALL: &str =
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\TeamSpeak 3 Client";
+    const LINKS: &str = r"SOFTWARE\Classes\ts3server\shell\open\command";
+
+    let mut values = Vec::new();
+    for root in [LOCAL_MACHINE, CURRENT_USER] {
+        for (key, name) in [
+            (INSTALL, ""),
+            (UNINSTALL, "InstallLocation"),
+            (UNINSTALL, "DisplayIcon"),
+            (UNINSTALL, "UninstallString"),
+            (LINKS, ""),
+        ] {
+            for wow64_32 in [false, true] {
+                values.extend(registry_string(root, key, name, wow64_32));
+            }
+        }
+    }
+    values
+}
+
+/// Reads a text value; an empty `name` is the key's default value. Asks Windows
+/// directly because `reg.exe` garbles folder names outside the console codepage.
+#[cfg(windows)]
+fn registry_string(root: isize, key: &str, name: &str, wow64_32: bool) -> Option<String> {
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    const RRF_SUBKEY_WOW6464KEY: u32 = 0x0001_0000;
+    const RRF_SUBKEY_WOW6432KEY: u32 = 0x0002_0000;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut core::ffi::c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(key), wide(name));
+    let view = if wow64_32 {
+        RRF_SUBKEY_WOW6432KEY
+    } else {
+        RRF_SUBKEY_WOW6464KEY
+    };
+    let mut buffer = vec![0_u16; 2048];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: both names end in NUL, and `size` is the size of `buffer` in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ | view,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&unit| unit == 0)?;
+    (end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
 }
 
 /// Launches TeamSpeak 3 on Windows directly, or inside Arma's Proton prefix on Linux.
@@ -164,9 +273,7 @@ pub fn launch_teamspeak_with_url(url: Option<&str>) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let exe = windows_teamspeak_exe().ok_or_else(|| {
-            "TeamSpeak 3 was not found in Program Files or LocalAppData.".to_owned()
-        })?;
+        let exe = windows_teamspeak_exe().ok_or_else(|| "TeamSpeak 3 was not found.".to_owned())?;
         let mut command = std::process::Command::new(&exe);
         if let Some(ts_url) = url.filter(|u| !u.trim().is_empty()) {
             command.arg(ts_url.trim());
@@ -799,6 +906,69 @@ mod tests {
         let tre_outcome = install_from_mod_into_dir(&tre_dir, &plugins_dir).unwrap();
         assert_eq!(tre_outcome.kind, VoiceModKind::Tre);
         assert_eq!(tre_outcome.other_installed.len(), 2);
+    }
+
+    #[test]
+    fn finds_teamspeak_from_registry_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Spiele, Täm Speak");
+        fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join("ts3client_win64.exe");
+        let (dir, program) = (folder.display(), exe.display());
+        assert_eq!(teamspeak_exe_from(&dir.to_string()), None);
+
+        fs::write(&exe, b"MZ").unwrap();
+        for value in [
+            format!("{dir}"),
+            format!("\"{dir}\""),
+            format!("{program}"),
+            format!("{program},0"),
+            format!("{program} %1"),
+            format!("\"{program}\" \"%1\""),
+            format!("\"{}\"", folder.join("uninstall.exe").display()),
+        ] {
+            assert_eq!(teamspeak_exe_from(&value), Some(exe.clone()), "{value}");
+        }
+        for value in ["", "ts3client_win64.exe", "\"\""] {
+            assert_eq!(teamspeak_exe_from(value), None, "{value}");
+        }
+    }
+
+    /// Writes to the registry of the current user, so it only runs on request.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes to the registry"]
+    fn finds_teamspeak_outside_the_default_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Jeux été");
+        fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join("ts3client_win64.exe");
+        fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(windows_teamspeak_exe(), None);
+        for (key, value) in [
+            (
+                r"HKCU\Software\TeamSpeak 3 Client",
+                folder.display().to_string(),
+            ),
+            (
+                r"HKCU\Software\Classes\ts3server\shell\open\command",
+                format!("\"{}\" \"%1\"", exe.display()),
+            ),
+        ] {
+            let reg = |args: &[&str]| {
+                assert!(
+                    std::process::Command::new("reg.exe")
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            reg(&["add", key, "/ve", "/d", &value, "/f"]);
+            let found = windows_teamspeak_exe();
+            reg(&["delete", key, "/f"]);
+            assert_eq!(found, Some(exe.clone()), "{key}");
+        }
     }
 
     #[test]
