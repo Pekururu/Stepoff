@@ -363,6 +363,7 @@ const TRANSLATABLE_KEYS: &[&str] = &[
     "Include MP missions",
     "Store passwords in OS keyring",
     "Notify when repo sync finishes",
+    "Report an issue",
     "Launcher profiles",
     "New Profile",
     "Import Steam Workshop Collection",

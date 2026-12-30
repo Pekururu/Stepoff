@@ -3,7 +3,7 @@
 mod common;
 
 use common::{click, settle, shot, start};
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Key, Modifiers, OutputCommand};
 use egui_kittest::kittest::Queryable;
 
 #[test]
@@ -17,6 +17,17 @@ fn settings_modal_general_toggles_language_tab_and_shortcut() {
     app.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
     settle(&mut app);
     shot(&mut app, "settings-general");
+
+    // "Report an issue" opens the project's issue page in the browser.
+    app.get_by_label("Report an issue").click();
+    let opened = (0..5).any(|_| {
+        app.step();
+        app.output().platform_output.commands.iter().any(|command| {
+            matches!(command, OutputCommand::OpenUrl(page)
+                if page.url == "https://github.com/Pekururu/Stepoff/issues")
+        })
+    });
+    assert!(opened);
 
     // Toggling then clicking Cancel does not persist.
     click(&mut app, "Close Stepoff on launch");
