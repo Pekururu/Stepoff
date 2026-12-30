@@ -101,13 +101,8 @@ pub fn launch(app: &CustomApp) -> Result<(), String> {
     if let Some(parent) = exe.parent().filter(|p| p.is_dir()) {
         cmd.current_dir(parent);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|error| format!("could not start {}: {error}", app.name))?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    crate::process::spawn_detached(&mut cmd)
+        .map_err(|error| format!("could not start {}: {error}", app.name))
 }
 
 /// Launches every configured custom app with `launch_with_arma == true`.

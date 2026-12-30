@@ -278,13 +278,8 @@ pub fn launch_teamspeak_with_url(url: Option<&str>) -> Result<(), String> {
         if let Some(ts_url) = url.filter(|u| !u.trim().is_empty()) {
             command.arg(ts_url.trim());
         }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("could not start TeamSpeak 3: {error}"))?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
+        crate::process::spawn_detached(&mut command)
+            .map_err(|error| format!("could not start TeamSpeak 3: {error}"))
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
