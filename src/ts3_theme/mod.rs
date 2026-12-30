@@ -81,7 +81,7 @@ pub fn install(look: &Look) -> Result<PathBuf, String> {
         .filter(|dir| is_teamspeak_ready(dir))
         .ok_or_else(|| {
             if cfg!(windows) {
-                "TeamSpeak 3 was not found in %APPDATA%\\TS3Client or Program Files.".to_owned()
+                "TeamSpeak 3 was not found.".to_owned()
             } else {
                 "Install TeamSpeak 3 in Arma's Proton prefix first.".to_owned()
             }
@@ -243,19 +243,7 @@ fn is_teamspeak_ready(ts3_dir: &Path) -> bool {
         if ts3_dir.is_dir() {
             return true;
         }
-        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .map(PathBuf::from)
-            .any(|root| {
-                root.join("TeamSpeak 3 Client")
-                    .join("ts3client_win64.exe")
-                    .is_file()
-                    || root
-                        .join("TeamSpeak 3 Client")
-                        .join("ts3client_win32.exe")
-                        .is_file()
-            })
+        crate::voice_plugins::windows_teamspeak_exe().is_some()
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
