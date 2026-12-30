@@ -10,6 +10,8 @@ use super::{
 };
 use crate::look::{self, FontScale, Look, Palette, Rgb, UiFont};
 
+const ISSUES: &str = "https://github.com/Pekururu/Stepoff/issues";
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SettingsTab {
     General,
@@ -103,6 +105,17 @@ impl App {
                 }
             }
 
+            if kit::button("Report an issue")
+                .icon("external-link")
+                .show(
+                    ui,
+                    rect(area.left() + 24.0, area.bottom() - 50.0, 220.0, 34.0),
+                )
+                .on_hover_text(ISSUES)
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(ISSUES));
+            }
             answer = buttons(ui, area, kit::button("Save").primary(), true, None);
         });
 
