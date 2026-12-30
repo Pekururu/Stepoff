@@ -221,6 +221,7 @@ fn dutch(key: &str) -> Option<&'static str> {
             "Gebruik Windows Credential Manager of Linux Secret Service (anders lokale config)."
         }
         "Notify when repo sync finishes" => "Melding zodra repo-sync klaar is",
+        "Report an issue" => "Probleem melden",
         "Send a desktop notification when a background repository download completes." => {
             "Stuur een bureaubladmelding wanneer een achtergronddownload klaar is."
         }
@@ -444,6 +445,7 @@ fn german(key: &str) -> Option<&'static str> {
             "Nutzt Windows-Anmeldeinformationsverwaltung oder Linux Secret Service."
         }
         "Notify when repo sync finishes" => "Benachrichtigen, wenn Repo-Sync fertig ist",
+        "Report an issue" => "Problem melden",
         "Send a desktop notification when a background repository download completes." => {
             "Sendet eine Desktop-Benachrichtigung, sobald ein Download abgeschlossen ist."
         }
@@ -669,6 +671,7 @@ fn french(key: &str) -> Option<&'static str> {
             "Utilise le trousseau Windows ou Linux Secret Service si disponible."
         }
         "Notify when repo sync finishes" => "Notifier en fin de synchronisation",
+        "Report an issue" => "Signaler un problème",
         "Send a desktop notification when a background repository download completes." => {
             "Envoie une notification bureau lorsqu'une synchronisation se termine."
         }
@@ -866,6 +869,7 @@ fn spanish(key: &str) -> Option<&'static str> {
         "Include MP missions" => "Incluir misiones MP",
         "Store passwords in OS keyring" => "Guardar contraseñas en el llavero del sistema",
         "Notify when repo sync finishes" => "Notificar al terminar la sincronización",
+        "Report an issue" => "Informar de un problema",
         "Launcher profiles" => "Perfiles del lanzador",
         "New Profile" => "Nuevo perfil",
         "Import Steam Workshop Collection" => "Importar colección de Steam Workshop",
@@ -1052,6 +1056,7 @@ fn polish(key: &str) -> Option<&'static str> {
         "Include MP missions" => "Uwzględnij misje MP",
         "Store passwords in OS keyring" => "Zapisuj hasła w pęku kluczy systemu",
         "Notify when repo sync finishes" => "Powiadom po zakończeniu synchronizacji",
+        "Report an issue" => "Zgłoś problem",
         "Launcher profiles" => "Profile launchera",
         "New Profile" => "Nowy profil",
         "Import Steam Workshop Collection" => "Importuj kolekcję Steam Workshop",
@@ -1230,6 +1235,7 @@ fn czech(key: &str) -> Option<&'static str> {
         "Include MP missions" => "Zahrnout MP mise",
         "Store passwords in OS keyring" => "Ukládat hesla v klíčence systému",
         "Notify when repo sync finishes" => "Upozornit po dokončení synchronizace",
+        "Report an issue" => "Nahlásit problém",
         "Launcher profiles" => "Profily spouštěče",
         "New Profile" => "Nový profil",
         "Import Steam Workshop Collection" => "Importovat Steam Workshop kolekci",
@@ -1408,6 +1414,7 @@ fn portuguese_br(key: &str) -> Option<&'static str> {
         "Include MP missions" => "Incluir missões MP",
         "Store passwords in OS keyring" => "Salvar senhas no cofre do sistema",
         "Notify when repo sync finishes" => "Notificar ao finalizar sincronização",
+        "Report an issue" => "Relatar um problema",
         "Launcher profiles" => "Perfis do launcher",
         "New Profile" => "Novo perfil",
         "Import Steam Workshop Collection" => "Importar coleção da Oficina Steam",
@@ -1586,6 +1593,7 @@ fn italian(key: &str) -> Option<&'static str> {
         "Include MP missions" => "Includi missioni MP",
         "Store passwords in OS keyring" => "Salva password nel portachiavi di sistema",
         "Notify when repo sync finishes" => "Notifica al termine della sincronizzazione",
+        "Report an issue" => "Segnala un problema",
         "Launcher profiles" => "Profili launcher",
         "New Profile" => "Nuovo profilo",
         "Import Steam Workshop Collection" => "Importa raccolta Steam Workshop",
@@ -1764,6 +1772,7 @@ fn turkish(key: &str) -> Option<&'static str> {
         "Include MP missions" => "MP görevlerini dahil et",
         "Store passwords in OS keyring" => "Şifreleri sistem anahtarlığında sakla",
         "Notify when repo sync finishes" => "Depo eşitlemesi bitince bildir",
+        "Report an issue" => "Sorun bildir",
         "Launcher profiles" => "Başlatıcı profilleri",
         "New Profile" => "Yeni Profil",
         "Import Steam Workshop Collection" => "Steam Atölye Koleksiyonu İçe Aktar",
