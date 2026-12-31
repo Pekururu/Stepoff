@@ -1,4 +1,4 @@
-//! Headless UI tests for issues #4, #5, #7, #10 and #11.
+//! Headless UI tests for issues #4, #5, #7, #10, #11 and #36.
 
 mod common;
 
@@ -94,6 +94,34 @@ fn issues_submenu_reorder_multiselect_preview_and_searchbar() {
     .unwrap();
 
     let mut harness = common::start();
+
+    // #36: dragging unused space after Repositories moves the window.
+    let pos = Pos2::new(900.0, 73.0);
+    for event in [
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerMoved(pos + vec2(30.0, 0.0)),
+    ] {
+        harness.input_mut().events.push(event);
+        harness.step();
+    }
+    assert!(harness.output().viewport_output.values().any(|output| {
+        output
+            .commands
+            .contains(&eframe::egui::ViewportCommand::StartDrag)
+    }));
+    harness.input_mut().events.push(Event::PointerButton {
+        pos: pos + vec2(30.0, 0.0),
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.step();
 
     // #11: Searchbar keeps fixed 460px width on standard and wide viewports.
     let search_rect = harness.get_by_label("Open search").rect();

@@ -1423,14 +1423,17 @@ impl App {
             .rect_filled(title_bar, 0.0, kit::colors().surface);
         ui.painter()
             .rect_filled(tab_bar, 0.0, kit::colors().surface);
-        let drag = ui.interact(title_bar, ui.id().with("titlebar"), Sense::click_and_drag());
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
-        if drag.double_clicked() {
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        } else if drag.drag_started_by(egui::PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
+        let window_drag = |ui: &Ui, area, id: &str| {
+            let drag = ui.interact(area, ui.id().with(id), Sense::click_and_drag());
+            if drag.double_clicked() {
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+        };
+        window_drag(ui, title_bar, "titlebar");
         kit::icon(
             ui,
             rect(18.0, 10.0, 32.0, 32.0),
@@ -1582,6 +1585,10 @@ impl App {
             }
             x += width + 4.0;
         }
+        let mut empty = tab_bar;
+        empty.min.x = x;
+        empty.max.x -= RESIZE_GRIP;
+        window_drag(ui, empty, "tabbar_drag");
     }
 
     /// Arma player profile (`-name=`): saved ones plus those found on disk.
@@ -1992,7 +1999,7 @@ impl App {
         let target_right = version_label_x - 14.0;
         #[cfg(not(windows))]
         let target_right = controls_left - 14.0;
-        let target_width = (target_right - 426.0).max(120.0);
+        let target_width = (target_right - 426.0).max(100.0);
         let target_rect = rect(426.0, top + 11.0, target_width, 34.0);
         let response = kit::dropdown(
             ui,
@@ -2521,6 +2528,8 @@ impl App {
     }
 }
 
+const RESIZE_GRIP: f32 = 5.0;
+
 /// The window has no system frame, so its borders have to resize it here.
 fn resize_edges(ctx: &egui::Context) {
     use egui::{CursorIcon, ResizeDirection as Edge};
@@ -2536,9 +2545,14 @@ fn resize_edges(ctx: &egui::Context) {
     let Some(at) = pointer.filter(|_| !fixed) else {
         return;
     };
-    const GRIP: f32 = 5.0;
-    let (west, east) = (at.x < screen.left() + GRIP, at.x > screen.right() - GRIP);
-    let (north, south) = (at.y < screen.top() + GRIP, at.y > screen.bottom() - GRIP);
+    let (west, east) = (
+        at.x < screen.left() + RESIZE_GRIP,
+        at.x > screen.right() - RESIZE_GRIP,
+    );
+    let (north, south) = (
+        at.y < screen.top() + RESIZE_GRIP,
+        at.y > screen.bottom() - RESIZE_GRIP,
+    );
     let (edge, cursor) = match (north, south, west, east) {
         (true, _, true, _) => (Edge::NorthWest, CursorIcon::ResizeNwSe),
         (true, _, _, true) => (Edge::NorthEast, CursorIcon::ResizeNeSw),

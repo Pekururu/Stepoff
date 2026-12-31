@@ -1,3 +1,3 @@
-TeamSpeak on any drive: Windows: found outside the default folders too.
-Programs that need admin rights: TeamSpeak and custom apps now start properly.
-Report an issue: New button in Settings, opens GitHub issues.
+Launch Target spacing: On Windows, the dropdown now clears Game Version even at minimum window width.
+Window controls: Drag empty space after Repositories to move the window. Double-click to maximize or restore.
+License change: Stepoff now uses the GNU Affero General Public License v3.0 only (AGPL-3.0-only).

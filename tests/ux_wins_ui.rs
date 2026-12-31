@@ -127,6 +127,18 @@ port = 2402
         Some("alpha")
     );
 
+    #[cfg(windows)]
+    {
+        // #37: leave 14 points before the 90-point Game Version label.
+        harness.set_size(eframe::egui::vec2(stepoff::window_state::MIN_WIDTH, 860.0));
+        settle(&mut harness);
+        let target = harness.get_by_label("Launch target").rect();
+        let version = harness.get_by_label("Game version").rect();
+        assert!(version.left() - target.right() >= 104.0);
+        harness.set_size(eframe::egui::vec2(1280.0, 860.0));
+        settle(&mut harness);
+    }
+
     // Reorder Favorite Servers: drag Bravo Training above Alpha Ops (#25).
     let server_from = harness
         .get_by_label("Reorder Bravo Training")
