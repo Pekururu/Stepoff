@@ -32,7 +32,7 @@ Stepoff asks GitHub for a newer version when it starts. If there is one, press *
 
 ### Linux
 
-Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / Steam Deck. You need Arma 3 on Steam (launched once through Proton) and `protontricks` (native package or Flatpak).
+Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / Steam Deck. You need Arma 3 on Steam (launched once through Proton) and `protontricks` (native package or Flatpak, see below).
 
 - **Quick install / update (one line, no `sudo` needed):**
   ```bash
@@ -41,6 +41,24 @@ Supports Arch / CachyOS, Ubuntu 22.04+, Debian 12+, Fedora, and Flatpak Steam / 
   Downloads the latest release, verifies its SHA-256 checksum, and installs Stepoff to `~/.local/bin` with a desktop entry. Re-run the same command to update.
 - **Manual tarball:** Download `stepoff-linux-x86_64.tar.gz` from the [latest release](https://github.com/Pekururu/Stepoff/releases/latest), unpack it, and run `./install.sh`.
 - **Portable AppImage:** Download `stepoff-linux-x86_64.AppImage`, run `chmod +x stepoff-linux-x86_64.AppImage`, and launch it directly.
+
+**Installing protontricks**
+
+- **Arch / CachyOS:** `sudo pacman -S protontricks`
+- **Fedora:** `sudo dnf install protontricks`
+- **Steam Deck:** install **Protontricks** from Discover in desktop mode.
+- **Ubuntu / Debian:** use Flatpak, because the distro packages are often outdated or missing:
+  ```bash
+  sudo apt install flatpak
+  sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  flatpak install flathub com.github.Matoking.protontricks
+  ```
+
+Stepoff finds the Flatpak version by itself; you don't need to set up shell aliases. If Arma 3 is in a Steam library on another drive, give Flatpak protontricks access to it:
+
+```bash
+flatpak override --user --filesystem=/path/to/SteamLibrary com.github.Matoking.protontricks
+```
 
 Stepoff checks GitHub for newer releases on startup. For `install.sh` and AppImage installs, press **Update** at the bottom of the window to download, verify SHA-256, and update in-app (no `sudo` required); read-only system installs open the release page instead. You can turn update checks off under **Settings**.
 

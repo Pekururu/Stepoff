@@ -645,7 +645,7 @@ pub fn host_dependencies() -> Vec<HostDependency> {
             "starting Arma and TeamSpeak",
             crate::protontricks::detect_launch().is_some()
                 && crate::protontricks::detect_winetricks().is_some(),
-            "Install protontricks (`pacman -S protontricks` on Arch/CachyOS, your distro's package, or `flatpak install flathub com.github.Matoking.protontricks` on Steam Deck/Flatpak).",
+            "Arch/CachyOS: `sudo pacman -S protontricks`. Fedora: `sudo dnf install protontricks`. Steam Deck: install Protontricks from Discover. Ubuntu/Debian: run `sudo apt install flatpak`, then `sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`, then `flatpak install flathub com.github.Matoking.protontricks`.",
         ),
         dep(
             "wireplumber",

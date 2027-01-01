@@ -1,3 +1,2 @@
-Launch Target spacing: On Windows, the dropdown now clears Game Version even at minimum window width.
-Window controls: Drag empty space after Repositories to move the window. Double-click to maximize or restore.
-License change: Stepoff now uses the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
+Protontricks help on Linux: Exact install steps for your distro when it is missing.
+Linux install guide: README covers Flatpak setup and games on other drives.
